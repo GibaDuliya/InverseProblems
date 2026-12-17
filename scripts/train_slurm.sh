@@ -21,8 +21,7 @@ fi
 mode=${1:-train}
 case "$mode" in
     train) config=${2:-configs/train.yaml}; module=bridge_restore.train ;;
-    grid) config=${2:-configs/celeba_main_grid.yaml}; module=bridge_restore.grid ;;
-    *) echo 'Usage: sbatch scripts/train_slurm.sh [train|grid] [config.yaml]' >&2; exit 2 ;;
+    *) echo 'Usage: sbatch scripts/train_slurm.sh [train] [config.yaml]' >&2; exit 2 ;;
 esac
 if (( $# > 2 )); then
     echo 'Too many arguments.' >&2

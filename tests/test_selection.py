@@ -12,7 +12,6 @@ from bridge_restore.models import build_model
 from bridge_restore.training import Trainer
 from bridge_restore.checkpoint import load_checkpoint
 from bridge_restore.config import config_from_dict
-from bridge_restore.grid import configurations
 
 
 def test_independent_selection_ties_and_nonfinite():
@@ -135,13 +134,6 @@ def test_early_stopping_waits_for_every_criterion(tiny_config, loaders, monkeypa
     assert calls == ["val", "val", "test"]
 
 
-def test_epoch_config_and_grid():
-    import yaml
-    from pathlib import Path
+def test_epoch_config():
     config_from_dict({'training':{'max_epochs':2,'max_steps':None}})
     with pytest.raises(ValueError): config_from_dict({'training':{'max_epochs':None,'max_steps':None}})
-    runs=list(configurations(yaml.safe_load(Path('configs/celeba_main_grid.yaml').read_text())))
-    assert len(runs)==12
-    assert len({cfg.output_dir for _,cfg in runs})==12
-    assert all(cfg.training.max_steps is None and cfg.training.max_epochs==5 for _,cfg in runs)
-    assert all(cfg.training.batch_size*cfg.training.grad_accum_steps==64 for _,cfg in runs)
