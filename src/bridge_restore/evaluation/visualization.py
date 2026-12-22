@@ -41,3 +41,17 @@ def save_visual_examples(examples, directory, caption):
                 array = ((tensor.float().clamp(-1,1)+1)*127.5).round().to(torch.uint8).permute(1,2,0).numpy()
                 canvas.paste(Image.fromarray(array), (j*w, top+20))
         canvas.save(path/f'panel_{start//8:02d}.png')
+
+
+def save_separate_images(examples, directory, references=None):
+    def save(tensor, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pixels = ((tensor.float().clamp(-1, 1) + 1) * 127.5).round()
+        Image.fromarray(pixels.to(torch.uint8).permute(1, 2, 0).numpy()).save(path)
+
+    for sample_id, (clean, observation, reconstruction) in examples.items():
+        filename = f"{Path(sample_id).name}.png"
+        save(reconstruction, directory / filename)
+        if references is not None:
+            save(clean, references / "gt" / filename)
+            save(observation, references / "jpeg" / filename)
