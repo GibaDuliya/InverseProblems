@@ -90,7 +90,7 @@ EVALUATION_FIELDS = {
 }
 
 
-SOC_EVALUATION_FIELDS = {"seed", "reward_input", "criteria", "separate_images", "num_steps"}
+SOC_EVALUATION_FIELDS = {"seed", "reward_input", "criteria", "num_steps"}
 
 
 @dataclass(frozen=True)

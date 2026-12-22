@@ -30,7 +30,7 @@ def main(argv=None):
                                     weights=config.control.teacher_weights)
             protocols[split] = report.protocol
             del evaluator
-            report.save(staging / "teacher" / split, separate_images=True,
+            report.save(staging / "teacher" / split,
                         references=staging / "references" / split)
             print(f"Teacher {split}: {report.summary}", flush=True)
         (staging / "protocol.json").write_text(json.dumps(protocols, indent=2, allow_nan=False))

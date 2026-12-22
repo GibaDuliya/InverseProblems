@@ -1,4 +1,5 @@
 from dataclasses import asdict
+from pathlib import Path
 import json
 
 import numpy as np
@@ -8,6 +9,7 @@ import torch
 import yaml
 
 from bridge_restore.bridge import VEBridge
+from bridge_restore.evaluation.selection import BestSelection
 from bridge_restore.checkpoint import load_checkpoint, save_checkpoint
 from bridge_restore.data.build import build_data
 from bridge_restore.models import build_model
@@ -74,15 +76,15 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
 
     monkeypatch.setattr(SOCTrainer, "_report", controlled_report)
     full = run("full", 3)
-    publish = SOCTrainer._publish_best
+    publish = BestSelection.publish
 
-    def interrupt_publish(self, state):
+    def interrupt_publish(self, output, state):
         raise RuntimeError("interrupted before best publication")
 
-    monkeypatch.setattr(SOCTrainer, "_publish_best", interrupt_publish)
+    monkeypatch.setattr(BestSelection, "publish", interrupt_publish)
     with pytest.raises(RuntimeError, match="interrupted"):
         run("resume", 1)
-    monkeypatch.setattr(SOCTrainer, "_publish_best", publish)
+    monkeypatch.setattr(BestSelection, "publish", publish)
     first = tmp_path / "resume" / "checkpoints" / "last.pt"
     first_state = load_checkpoint(first)
     assert first_state["data_position"] == (0, 2)
@@ -103,8 +105,11 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     output = resumed.parents[1]
     best = output / "best" / "reward"
     assert load_checkpoint(best / "checkpoint.pt")["step"] == 1
-    panel = "images/panel_00.png"
-    assert (best / panel).read_bytes() == (output / "validation" / "step_00000001" / panel).read_bytes()
+    assert {p.name for p in best.iterdir()} == {"checkpoint.pt", "validation.json"}
+    link = json.loads((best / "validation.json").read_text())
+    assert link["report"] == "validation/step_00000001"
+    filename = Path(data.split_manifest.val_ids[0]).stem + ".png"
+    assert (output / link["report"] / "images" / filename).is_file()
     test = output / "test" / "reward"
     protocol = json.loads((test / "protocol.json").read_text())
     assert protocol["step"] == 1
@@ -147,7 +152,7 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
 
     cfg["sampling"]["clip_output"] = True
     cfg["evaluation"].update(
-        seed=21, reward_input="clipped", separate_images=True,
+        seed=21, reward_input="clipped",
         metrics={"psnr": {}, "observation_mse": {}},
         criteria={
             "reward": {"metric": "reward", "mode": "max", "test": True},
@@ -159,6 +164,10 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     config_path.write_text(yaml.safe_dump(cfg))
     evaluate_teacher(["--config", str(config_path), "--output", str(tmp_path / "shared")])
     teacher_protocol = json.loads((tmp_path / "shared/teacher/test/protocol.json").read_text())
+    for split in ("val", "test"):
+        filename = Path(getattr(data.split_manifest, f"{split}_ids")[0]).stem + ".png"
+        for folder in (f"teacher/{split}/images", f"references/{split}/gt", f"references/{split}/jpeg"):
+            assert (tmp_path / "shared" / folder / filename).is_file()
     assert teacher_protocol["weights"] == "ema"
     assert teacher_protocol["evaluation_seed"] == 21
     assert teacher_protocol["sampler_type"] == "SOCSampler"
@@ -197,7 +206,7 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     assert len(state["train_ids"]) == state["samples_seen"]
     test_images = shared_output / "test" / "reward" / "images"
     assert [path.name for path in test_images.glob("*.png")] == [
-        f"{data.split_manifest.test_ids[0]}.png"]
+        Path(data.split_manifest.test_ids[0]).stem + ".png"]
     assert json.loads((test_images.parent / "protocol.json").read_text())["step"] == 1
 
 

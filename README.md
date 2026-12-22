@@ -281,11 +281,15 @@ Set `evaluation.visual_samples_path` for validation and
 evaluation uses `visual_samples_path` for its selected split: pilot.yaml points
 to validation, full.yaml to test. Set the path to null to disable visualization.
 Paths are relative to the working directory. Missing IDs, split mismatches,
-duplicates and subsets smaller than the visual panel raise errors.
+duplicates and subsets smaller than the visual sample list raise errors.
 
 Visual IDs are always included in metric computation. Remaining subset slots
-are filled deterministically from other IDs. Each report saves PNG sheets under
-`images/panel_XX.png`, eight rows per sheet: clean, observation, reconstruction.
-Image pixels retain their native resolution; only labels and margins are added.
-Panels use existing reconstructions, with no additional sampler calls. The report
-records visual IDs and their order. Visualization does not change metric tensors.
+are filled deterministically from other IDs. Each report saves one reconstructed PNG per selected ID at native resolution.
+For example, `181083.jpg` produces `images/181083.png`. The report records the
+original IDs and their order. Export uses existing reconstructions and leaves
+metric tensors unchanged. Standalone SOC teacher evaluation also saves paired
+inputs under `references/<split>/gt/` and `references/<split>/jpeg/`.
+
+Each `best/<criterion>/` contains `checkpoint.pt` and `validation.json`.
+Resolve the JSON field `report` relative to the experiment root to read the
+original validation report. Keep the validation directory when moving a run.

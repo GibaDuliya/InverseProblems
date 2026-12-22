@@ -69,7 +69,13 @@ def test_epoch_fit_multicriteria_and_test_flags(tiny_config, loaders, monkeypatc
     assert trainer.model.training
     assert load_checkpoint(trainer.output_dir/'best/p/checkpoint.pt')['step']==2
     assert load_checkpoint(trainer.output_dir/'best/m/checkpoint.pt')['step']==4
-    assert json.loads((trainer.output_dir/'best/p/protocol.json').read_text())['step']==2
+    for name, epoch in (("p", 1), ("m", 2), ("skip", 2)):
+        best = trainer.output_dir / "best" / name
+        assert {file.name for file in best.iterdir()} == {"checkpoint.pt", "validation.json"}
+        link = json.loads((best / "validation.json").read_text())
+        assert link == last["best_by_criterion"][name]
+        assert link["report"] == f"validation/epoch_{epoch:04d}"
+        assert (trainer.output_dir / link["report"] / "protocol.json").is_file()
 
 
 def test_identical_test_checkpoints_reuse_generation(tiny_config, loaders, monkeypatch):

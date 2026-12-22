@@ -23,7 +23,6 @@ training:
   checkpoint_interval: 50
 evaluation:
   seed: 21
-  separate_images: true
   batch_size: 32
   subset_seed: 42
   subset_size: 128

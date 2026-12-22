@@ -24,7 +24,6 @@ training:
 evaluation:
   seed: 21
   reward_input: clipped
-  separate_images: true
   batch_size: 32
   subset_seed: 42
   subset_size: 128

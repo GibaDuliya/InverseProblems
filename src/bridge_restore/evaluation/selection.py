@@ -1,6 +1,11 @@
 """Independent best states, selected from a single validation report."""
+import json
 import math
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ..checkpoint import load_checkpoint, save_checkpoint
 
 
 def validate_criteria(criteria, metrics):
@@ -26,7 +31,7 @@ class BestSelection:
             for name in self.criteria
         )
 
-    def update(self, summary, step, epoch):
+    def update(self, summary, step, epoch, *, report=None):
         values = {name: summary["restoration"][rule["metric"]]["mean"]
                   for name, rule in self.criteria.items()}
         if any(not math.isfinite(value) for value in values.values()):
@@ -37,5 +42,35 @@ class BestSelection:
             better = old is None or (value < old["value"] if rule["mode"] == "min" else value > old["value"])
             if better:
                 self.best[name] = {"value": value, "step": step, "epoch": epoch}
+                if report is not None:
+                    self.best[name]["report"] = report
                 improved.append(name)
         return improved
+
+    def publish(self, output, state, *, resume=False):
+        """Publish winners after last.pt, repairing interrupted writes on resume."""
+        for name, winner in self.best.items():
+            current = winner["step"] == state["step"]
+            if not current and not resume:
+                continue
+            directory = output / "best" / name
+            checkpoint = directory / "checkpoint.pt"
+            if resume:
+                if "report" not in winner:
+                    raise ValueError(f"Missing validation report path in checkpoint for {name}")
+                report = output / winner["report"]
+                if not all((report / file).is_file()
+                           for file in ("protocol.json", "summary.json", "per_image.jsonl")):
+                    raise ValueError(f"Missing historical validation report: {report}")
+                saved_step = load_checkpoint(checkpoint)["step"] if checkpoint.is_file() else None
+                if saved_step != winner["step"]:
+                    if not current or (saved_step is not None and saved_step > state["step"]):
+                        raise ValueError(f"Missing or mismatched historical best checkpoint for {name}")
+                    save_checkpoint(checkpoint, state)
+            else:
+                save_checkpoint(checkpoint, state)
+            with TemporaryDirectory(dir=directory) as staging:
+                link = directory / "validation.json"
+                temporary = Path(staging) / link.name
+                temporary.write_text(json.dumps(winner, indent=2, allow_nan=False), encoding="utf-8")
+                temporary.replace(link)

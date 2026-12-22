@@ -6,7 +6,6 @@ import json
 import time
 import copy
 import math
-import shutil
 from tqdm.auto import tqdm
 from .evaluation.selection import BestSelection
 from dataclasses import replace
@@ -254,18 +253,16 @@ class Trainer:
                                 "corruption": self.corruption_description, "experiment": asdict(self.config)})
         directory = (f"epoch_{self.completed_epochs:04d}" if self.data_position["batch"] == len(self.train_loader)
                      else f"step_{self.step:08d}")
-        report.save(self.output_dir / "validation" / directory)
+        report_path = Path("validation") / directory
+        report.save(self.output_dir / report_path)
         self.last_validation_step = self.step
         self._log({"validation": report.summary, "completed_epochs": self.completed_epochs,
                    "samples_seen": self.samples_seen})
-        improved = self.selection.update(report.summary, self.step, self.completed_epochs)
-        # All criteria have been updated before any checkpoint serializes them.
+        improved = self.selection.update(report.summary, self.step, self.completed_epochs,
+                                         report=report_path.as_posix())
         state = self._save_last()
-        for name in improved:
-            path = self.output_dir / "best" / name
-            report.protocol["criterion"] = name
-            report.save(path)
-            save_checkpoint(path / "checkpoint.pt", state)
+        if improved:
+            self.selection.publish(self.output_dir, state)
 
     def test_best(self):
         ec = self.config.evaluation
@@ -349,24 +346,7 @@ class Trainer:
         if (epoch < 0 or not 0 <= offset <= len(self.train_loader)
                 or (offset < len(self.train_loader) and offset % self.config.training.grad_accum_steps)):
             raise ValueError("Resume data position mismatch")
-        completed = epoch + int(offset == len(self.train_loader))
-        for name, record in self.selection.best.items():
-            best_path = self.output_dir / "best" / name / "checkpoint.pt"
-            saved_step = load_checkpoint(best_path)["step"] if best_path.exists() else None
-            if saved_step == record["step"]:
-                continue
-            if record["step"] != state["step"] or (saved_step is not None and saved_step > state["step"]):
-                raise ValueError(f"Missing or mismatched historical best checkpoint for {name}")
-            # last.pt was committed before this winner could be published.
-            directory = f"epoch_{completed:04d}" if offset == len(self.train_loader) else f"step_{state['step']:08d}"
-            report = self.output_dir / "validation" / directory
-            if report.is_dir():
-                shutil.copytree(report, best_path.parent, dirs_exist_ok=True)
-                protocol_path = best_path.parent / "protocol.json"
-                protocol = json.loads(protocol_path.read_text())
-                protocol["criterion"] = name
-                protocol_path.write_text(json.dumps(protocol, indent=2))
-            save_checkpoint(best_path, state)
+        self.selection.publish(self.output_dir, state, resume=True)
         self.model.load_state_dict(state["model"])
         self.optimizer.load_state_dict(state["optimizer"])
         self.ema.load_state_dict(state["ema"])

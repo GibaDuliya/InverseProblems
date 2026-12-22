@@ -103,15 +103,20 @@ runs/celeba_main_5ep/<name>/
   metrics.jsonl
   validation/epoch_0001/{summary.json,per_image.jsonl,protocol.json,images/}
   checkpoints/last.pt
-  best/lpips/{checkpoint.pt,summary.json,per_image.jsonl,protocol.json,images/}
+  best/lpips/{checkpoint.pt,validation.json}
   best/identity/...
   best/quality/...
   test/lpips/...
   test/identity/...
 ```
 
-Таблицы по изображениям содержат также JPEG-baseline. Изображения best берутся из
-той же генерации, по которой выбирался checkpoint; повторного сэмплирования нет.
+Таблицы по изображениям содержат также JPEG-baseline. Для каждого выбранного
+ID сохраняется одно восстановление исходного размера в PNG. Например,
+для `181083.jpg` файл называется `images/181083.png`. Исходные ID остаются в отчёте.
+В `best/<критерий>/validation.json` записаны шаг, число завершённых эпох, значение
+критерия и поле `report` с путём к отчёту от корня эксперимента. Несколько
+критериев могут ссылаться на один отчёт. Для продолжения храните каталог
+`validation/` вместе с чекпоинтами.
 Одинаковые checkpoint нескольких критериев тестируются один раз. Тест никогда
 не используется для отбора. tqdm показывает train, validation и test.
 

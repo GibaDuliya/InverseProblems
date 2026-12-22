@@ -46,8 +46,9 @@ def test_last_schedule(tiny_config, loaders, monkeypatch, enabled, interval):
 def test_recover_stale_best_and_log(tiny_config, loaders, monkeypatch):
     tiny_config.evaluation = EvaluationConfig(enabled=True, interval=1, subset_size=1)
     trainer = make_trainer(tiny_config, loaders)
+    from bridge_restore.evaluation import selection
     evaluate = trainer.evaluator.evaluate
-    save = training.save_checkpoint
+    save = selection.save_checkpoint
     best_path = trainer.output_dir / "best/psnr/checkpoint.pt"
 
     def improvement(model):
@@ -61,7 +62,7 @@ def test_recover_stale_best_and_log(tiny_config, loaders, monkeypatch):
         save(path, state)
 
     monkeypatch.setattr(trainer.evaluator, "evaluate", improvement)
-    monkeypatch.setattr(training, "save_checkpoint", interrupt)
+    monkeypatch.setattr(selection, "save_checkpoint", interrupt)
     with pytest.raises(RuntimeError, match="interrupted"):
         trainer.fit()
     assert load_checkpoint(best_path)["step"] == 1
@@ -70,13 +71,17 @@ def test_recover_stale_best_and_log(tiny_config, loaders, monkeypatch):
     original = log.read_bytes()
     with log.open("a") as out:
         out.write('{"step": 3}\n{"step":')
-    monkeypatch.setattr(training, "save_checkpoint", save)
+    monkeypatch.setattr(selection, "save_checkpoint", save)
     resumed = make_trainer(tiny_config, loaders)
     resumed.resume(trainer.last_path)
     resumed.fit()
     assert log.read_bytes() == original
     assert load_checkpoint(best_path)["step"] == 2
-    assert json.loads((best_path.parent / "protocol.json").read_text())["criterion"] == "psnr"
+    link = best_path.parent / "validation.json"
+    assert json.loads(link.read_text())["report"] == "validation/step_00000002"
+    link.unlink()
+    make_trainer(tiny_config, loaders).resume(trainer.last_path)
+    assert json.loads(link.read_text())["step"] == 2
 
 
 def test_overflow_after_validation_refreshes_last(tiny_config, loaders, monkeypatch):

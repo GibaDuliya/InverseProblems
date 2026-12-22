@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from time import monotonic
 
-from PIL import Image, ImageDraw
 import torch
 from torch.utils.data import default_collate
 
@@ -23,25 +22,6 @@ from bridge_restore.sampling import SDESampler
 STEPS = (100, 250, 500, 750, 1000)
 METRICS = ("lpips", "ssim", "psnr", "arcface", "observation_mse", "observation_mae", "musiq")
 BATCH_SIZE = 32
-
-
-def save_panels(output, clean, jpeg, restored):
-    labels = [*(str(steps) for steps in STEPS), "JPEG", "clean"]
-    columns = [*(restored[steps] for steps in STEPS), jpeg, clean]
-    height, width = clean.shape[-2:]
-    header = 24
-    panel_dir = output / "panels"
-    panel_dir.mkdir()
-    for start in range(0, BATCH_SIZE, 4):
-        panel = Image.new("RGB", (len(columns) * width, header + 4 * height), "white")
-        draw = ImageDraw.Draw(panel)
-        for col, (label, images) in enumerate(zip(labels, columns)):
-            draw.text((col * width + width // 2, header // 2), label, fill="black", anchor="mm")
-            for row, image in enumerate(images[start:start + 4]):
-                pixels = ((image.float().clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)
-                panel.paste(Image.fromarray(pixels.permute(1, 2, 0).numpy()),
-                            (col * width, header + row * height))
-        panel.save(panel_dir / f"panel_{start // 4 + 1:02d}.png")
 
 
 def sample_with_progress(model, sampler, jpeg, seed):
@@ -114,7 +94,7 @@ def run(run_dir, output, seed, device):
         "metrics": {name: metric.description() for name, metric in metrics.items()},
     }
 
-    restored = {}
+    clean_cpu, jpeg_cpu = clean.cpu(), jpeg.cpu()
     with (output / "comparison.csv").open("w", newline="") as stream:
         table = csv.writer(stream)
         table.writerow(("steps", "nfe", "samples", *METRICS))
@@ -122,7 +102,7 @@ def run(run_dir, output, seed, device):
             started = monotonic()
             options = {**reference["sampler"], "num_steps": steps}
             result = sample_with_progress(model, SDESampler(bridge, **options), jpeg, seed)
-            restored[steps] = result.reconstruction.cpu()
+            restored = result.reconstruction.cpu()
             summary = {}
             rows = {key: {"sample_id": key} for key in ids}
             metric_batch = MetricBatch(result.reconstruction, clean, ids, jpeg)
@@ -135,13 +115,13 @@ def run(run_dir, output, seed, device):
                     rows[key][name] = score
             EvaluationReport(
                 {"samples": len(ids), "nfe": result.nfe, "restoration": summary},
-                list(rows.values()), {**protocol, "sampler": options},
+                list(rows.values()), {**protocol, "sampler": options, "visual_sample_ids": ids},
+                dict(zip(ids, zip(clean_cpu, jpeg_cpu, restored))),
             ).save(output / f"steps_{steps}")
             table.writerow((steps, result.nfe, len(ids), *(summary[name]["mean"] for name in METRICS)))
             stream.flush()
             print(f"SWEEP_DONE steps={steps} seconds={monotonic() - started:.1f}", flush=True)
-    save_panels(output, clean.cpu(), jpeg.cpu(), restored)
-    print(f"SWEEP_COMPLETE panels=8 output={output}", flush=True)
+    print(f"SWEEP_COMPLETE output={output}", flush=True)
 
 
 if __name__ == "__main__":

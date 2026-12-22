@@ -4,7 +4,6 @@ from itertools import islice
 import hashlib
 import json
 from pathlib import Path
-import shutil
 
 import torch
 
@@ -110,20 +109,6 @@ class SOCTrainer:
         self._last_saved = True
         return state
 
-    def _publish_best(self, state):
-        for name, winner in self.selection.best.items():
-            if winner["step"] != state["step"]:
-                continue
-            directory = self.output / "best" / name
-            directory.mkdir(parents=True, exist_ok=True)
-            report_path = self._validation_path(state["step"])
-            if self.config.evaluation.get("separate_images"):
-                (directory / "validation.json").write_text(json.dumps({
-                    "report": str(report_path.relative_to(self.output)), **winner}))
-            else:
-                shutil.copytree(report_path, directory, dirs_exist_ok=True)
-            save_checkpoint(directory / "checkpoint.pt", state)
-
     def _report(self, evaluator, split, step):
         report = evaluate_model(evaluator, self.student, self.reward, self.config,
                                 self.provenance, weights="raw")
@@ -138,15 +123,16 @@ class SOCTrainer:
         if self.evaluator is None:
             self.evaluator = build_evaluator(self.data, self.sampler, self.config, "val")
         report = self._report(self.evaluator, "val", self.step)
-        report.save(self._validation_path(self.step),
-                    separate_images=self.config.evaluation.get("separate_images", False))
+        report_path = self._validation_path(self.step)
+        report.save(report_path)
         self.last_validation_step = self.step
-        improved = self.selection.update(report.summary, self.step, self.data_position[0])
+        improved = self.selection.update(report.summary, self.step, self.data_position[0],
+                                         report=report_path.relative_to(self.output).as_posix())
         self.best = {key: self.selection.best["reward"][key] for key in ("step", "value")}
         self._log({"validation": report.summary, "best": self.selection.best})
         state = self._save_last()
         if improved:
-            self._publish_best(state)
+            self.selection.publish(self.output, state)
 
     def test_best(self):
         self.evaluator = None
@@ -157,8 +143,7 @@ class SOCTrainer:
         evaluator = build_evaluator(self.data, self.sampler, self.config, "test")
         report = self._report(evaluator, "test", state["step"])
         report.protocol["selection"] = self.best
-        report.save(self.output / "test" / "reward",
-                    separate_images=self.config.evaluation.get("separate_images", False))
+        report.save(self.output / "test" / "reward")
 
     def resume(self, path):
         state = load_soc_checkpoint(path)
@@ -204,18 +189,7 @@ class SOCTrainer:
             self.last_validation_step = state["last_validation_step"]
             self.selection.best = state.get("best_by_criterion") or (
                 {"reward": {**self.best, "epoch": epoch}} if self.best else {})
-            for name, winner in self.selection.best.items():
-                best_step = winner["step"]
-                report_path = self._validation_path(best_step)
-                if not all((report_path / filename).is_file()
-                           for filename in ("protocol.json", "summary.json", "per_image.jsonl")):
-                    raise ValueError(f"Missing historical SOC validation report: {report_path}")
-                if best_step != self.step:
-                    path = self.output / "best" / name / "checkpoint.pt"
-                    if not path.is_file() or load_soc_checkpoint(path)["step"] != best_step:
-                        raise ValueError(f"SOC resume mismatch for historical best: {path}")
-            if any(winner["step"] == self.step for winner in self.selection.best.values()):
-                self._publish_best(state)
+            self.selection.publish(self.output, state, resume=True)
         else:
             self.migrate_validation = True
         self.student.load_state_dict(state["student"])

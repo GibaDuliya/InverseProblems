@@ -22,7 +22,7 @@ def evaluation_subset(dataset, config, split):
         if missing: raise ValueError(f"Visual IDs absent from {split}: {sorted(missing)}")
         visual_indices = [lookup[key] for key in visual_ids]
     if config.subset_size is not None and config.subset_size < len(visual_indices):
-        raise ValueError("Evaluation subset smaller than visual panel")
+        raise ValueError("Evaluation subset smaller than the visual sample list")
     if config.subset_size is None:
         indices = list(range(n))
     else:

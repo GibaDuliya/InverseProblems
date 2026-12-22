@@ -23,7 +23,7 @@ def test_fit_selects_best_and_tests(tiny_config, loaders, tmp_path, unit, weight
     assert trainer.model.training
 
 
-def test_visual_panel_included_ordered_and_saved(tmp_path):
+def test_visual_samples_included_ordered_and_saved(tmp_path):
     import json
     import torch
     from PIL import Image
@@ -50,8 +50,12 @@ def test_visual_panel_included_ordered_and_saved(tmp_path):
     assert {'b','d'} <= set(report.protocol['sample_ids'])
     assert len(report.per_image) == 3 and sampler.calls == 2
     report.save(tmp_path/'report')
-    with Image.open(tmp_path/'report/images/panel_00.png') as image:
-        assert image.size == (24, 88)
+    directory = tmp_path / 'report/images'
+    assert sorted(p.name for p in directory.iterdir()) == ['b.png', 'd.png']
+    with Image.open(directory / 'd.png') as image:
+        assert image.size == (8, 8)
+        assert image.getpixel((0, 0)) == (223, 223, 223)
+    assert sampler.calls == 2
     with pytest.raises(ValueError, match='split mismatch'):
         RestorationEvaluator(Pairs(), None, sampler, config, 'cpu', split='test')
     config.subset_size = 1
@@ -78,3 +82,23 @@ def test_celeba_visual_ids_distinct_and_correct_split():
             assert partitions[key] == code
             assert identities[key] not in seen
             seen.add(identities[key])
+
+def test_png_names_and_references(tmp_path):
+    import torch
+    from PIL import Image
+    from bridge_restore.evaluation.report import EvaluationReport
+
+    clean = torch.ones(3, 4, 4)
+    example = (clean, -clean, torch.zeros_like(clean))
+    report = EvaluationReport({}, [], {}, {"000001.jpg": example})
+    report.save(tmp_path / "teacher", references=tmp_path / "references")
+    for folder, pixel in (("teacher/images", 128), ("references/gt", 255), ("references/jpeg", 0)):
+        directory = tmp_path / folder
+        assert [p.name for p in directory.iterdir()] == ["000001.png"]
+        with Image.open(directory / "000001.png") as image:
+            assert image.getpixel((0, 0)) == (pixel,) * 3
+
+    report.visual_examples["000001.png"] = example
+    with pytest.raises(ValueError, match="duplicate PNG"):
+        report.save(tmp_path / "collision")
+    assert not (tmp_path / "collision/images").exists()

@@ -37,7 +37,9 @@ python -m bridge_soc.evaluate_teacher --config configs/soc/train.yaml --output r
 
 Полная валидация запускается каждые `training.validation_interval` обновлений и на финальном шаге. SOC наследует из чекпойнта учителя размеры фиксированных выборок, наборы метрик, baseline и визуальные ID. Поля секции `evaluation` переопределяют эти настройки. Например, для smoke-запуска можно явно задать небольшие `subset_size` и `test_subset_size`, `metrics: {psnr: {}}`, `test_metrics: {psnr: {}}` и null для обоих путей визуальных списков. Размер null выбирает полный сплит. Для стандартного CelebA-профиля используется 512 изображений на val и 1024 или 4096 на test, в зависимости от эксперимента учителя.
 
-Чекпоинт с максимальной средней JPEG-наградой на val оценивается на отдельном test после обучения. При равных значениях остаётся более ранний чекпоинт. Оба отчёта используют raw-веса ученика и сохраняют обычные метрики восстановления, награду и фиксированные панели.
+Чекпоинт с максимальной средней JPEG-наградой на val оценивается на отдельном test после обучения. При равных значениях остаётся более ранний чекпоинт. Оба отчёта используют raw-веса ученика и сохраняют обычные метрики восстановления, награду и отдельные PNG восстановлений для выбранных ID. Например, для `181083.jpg` сохраняется `images/181083.png`. Отдельная оценка учителя дополнительно сохраняет для тех же ID чистые эталоны в `references/<split>/gt/` и наблюдения после JPEG в `references/<split>/jpeg/`. Обе группы сохраняются в PNG.
+
+Файл `best/<критерий>/validation.json` содержит шаг, число завершённых эпох, значение критерия и поле `report` с путём к исходному отчёту от корня эксперимента.
 
 ```text
 runs/soc/jpeg/
@@ -46,7 +48,7 @@ runs/soc/jpeg/
   metrics.jsonl
   checkpoints/last.pt
   validation/step_00000100/{summary.json,per_image.jsonl,protocol.json,images/}
-  best/reward/{checkpoint.pt,summary.json,per_image.jsonl,protocol.json,images/}
+  best/reward/{checkpoint.pt,validation.json}
   test/reward/{summary.json,per_image.jsonl,protocol.json,images/}
 ```
 

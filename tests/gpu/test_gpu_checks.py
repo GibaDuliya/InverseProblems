@@ -201,7 +201,9 @@ def test_training_cycle(gpu_case):
     for name in cfg.evaluation.criteria:
         state=load_checkpoint(root/'best'/name/'checkpoint.pt')
         assert state['step']>0 and state['optimizer']['state']
-        assert list((root/'best'/name/'images').glob('*.png'))
+        link = json.loads((root/'best'/name/'validation.json').read_text())
+        assert link['step'] == state['step']
+        assert list((root/link['report']/'images').glob('*.png'))
     assert (root/'test/psnr/summary.json').exists()
     assert not (root/'test/ssim').exists()
     last = load_checkpoint(root/'checkpoints/last.pt')
