@@ -50,7 +50,7 @@ runs/soc/jpeg/
   test/reward/{summary.json,per_image.jsonl,protocol.json,images/}
 ```
 
-`last.pt` записывается на интервале чекпоинтов и после каждой завершённой валидации. Для продолжения используйте этот файл и при необходимости увеличьте `training.max_steps` в YAML. При переходе со старого SOC-конфига замените `training.validation_batches` на `evaluation.subset_size` в изображениях. При загрузке старого `last.pt` новый протокол сначала оценивает восстановленные веса на val и начинает историю отбора с этой оценки.
+`checkpoints/last.pt` обновляется после каждой валидации и к завершению обучения до загрузки лучшего ученика для теста. По умолчанию `training.checkpoint_interval: null`. Положительное целое дополнительно включает сохранение каждые N обновлений оптимизатора. Сохраняйте каталог эксперимента вместе с историей `best/` и `validation/`. Для продолжения используйте этот файл и при необходимости увеличьте `training.max_steps` в YAML. При переходе со старого SOC-конфига замените `training.validation_batches` на `evaluation.subset_size` в изображениях. При загрузке старого `last.pt` новый протокол сначала оценивает восстановленные веса на val и начинает историю отбора с этой оценки.
 
 ```bash
 bridge-soc-train --config configs/soc/train.yaml --resume runs/soc/jpeg/checkpoints/last.pt

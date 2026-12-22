@@ -6,6 +6,7 @@ import json
 import time
 import copy
 import math
+import shutil
 from tqdm.auto import tqdm
 from .evaluation.selection import BestSelection
 from dataclasses import replace
@@ -13,7 +14,8 @@ from .evaluation import RestorationEvaluator
 from .sampling import SDESampler
 import torch
 from .rng import capture_rng_state, restore_rng_state, isolated_rng, resolve_evaluation_seed
-from .checkpoint import save_checkpoint, load_checkpoint
+from .checkpoint import save_checkpoint, load_checkpoint, recover_training_log
+from .data.build import training_iterator
 
 
 class EMA:
@@ -78,6 +80,9 @@ class Trainer:
         self.best_value = None
         self.selection = BestSelection(config.evaluation.resolved_criteria())
         self.last_validation_step = -1
+        self.consecutive_overflows = 0
+        self._last_saved = False
+        self.resumed = False
         self.samples_seen = 0
         self.validation_seed = resolve_evaluation_seed(config.seed, config.evaluation.seed, "val")
         self.evaluator = None
@@ -97,24 +102,13 @@ class Trainer:
         return torch.autocast(device_type=self.device.type, dtype=dtype)
 
     def _next_batch(self):
-        if self._iterator is None:
-            # Rebuilding/skipping loader must not advance training noise/dropout RNG.
-            rng = capture_rng_state()
-            sampler = self.train_loader.sampler
-            if hasattr(sampler, "set_epoch"):
-                sampler.set_epoch(self.data_position["epoch"])
-            if self.train_loader.generator is not None:
-                self.train_loader.generator.manual_seed(self.config.seed + self.data_position["epoch"])
-            self._iterator = iter(self.train_loader)
-            for _ in range(self.data_position["batch"]):
-                next(self._iterator)
-            restore_rng_state(rng)
-        try:
-            batch = next(self._iterator)
-        except StopIteration:
+        if self.data_position["batch"] == len(self.train_loader):
             self.data_position = {"epoch": self.data_position["epoch"] + 1, "batch": 0}
             self._iterator = None
-            return self._next_batch()
+        if self._iterator is None:
+            self._iterator = training_iterator(self.train_loader, self.config.seed,
+                                               self.data_position["epoch"], self.data_position["batch"])
+        batch = next(self._iterator)
         self.data_position["batch"] += 1
         return batch
 
@@ -151,6 +145,10 @@ class Trainer:
         self.scaler.step(self.optimizer)
         self.scaler.update()
         updated = self.scaler.get_scale() >= previous_scale
+        self._last_saved = False
+        self.consecutive_overflows = 0 if updated else self.consecutive_overflows + 1
+        if self.consecutive_overflows >= 20:
+            raise FloatingPointError("20 consecutive AMP overflows")
         if updated:
             self.step += 1
             self.ema.update(self.model)
@@ -196,7 +194,8 @@ class Trainer:
     def fit(self):
         cfg = self.config.training
         start = time.monotonic()
-        skipped = 0
+        if self.resumed:
+            recover_training_log(self.output_dir, self.step, self.last_validation_step)
         stopped_early = False
         def active():
             return (not stopped_early and
@@ -214,14 +213,8 @@ class Trainer:
                     metrics = self.train_step()
                     progress.update(self.data_position["batch"] - previous)
                     progress.set_postfix(loss=f"{metrics['loss']:.4f}", step=self.step)
-                    if not metrics["updated"]:
-                        skipped += 1
-                        if skipped >= 20:
-                            raise FloatingPointError("20 consecutive AMP overflows")
-                    else:
-                        skipped = 0
-                        if self.step == 1 or self.step % cfg.log_interval == 0:
-                            self._log({**metrics, "epoch": epoch, "elapsed_seconds": time.monotonic() - start})
+                    if metrics["updated"] and (self.step == 1 or self.step % cfg.log_interval == 0):
+                        self._log({**metrics, "epoch": epoch, "elapsed_seconds": time.monotonic() - start})
                     end_epoch = self.data_position["batch"] == len(self.train_loader)
                     if self.evaluator is not None:
                         ec = self.config.evaluation
@@ -238,15 +231,19 @@ class Trainer:
                                                            for name, record in self.selection.best.items()}})
                     elif metrics["updated"] and self.step % cfg.validation_interval == 0:
                         self._log(self.validate())
+                        self.last_validation_step = self.step
+                        self._save_last()
+                    if (active() and not self._last_saved and metrics["updated"]
+                            and cfg.checkpoint_interval and self.step % cfg.checkpoint_interval == 0):
+                        self._save_last()
                     if end_epoch:
                         break
+        if self.evaluator is not None and self.last_validation_step != self.step:
+            self.evaluate_restoration()
+        if not self._last_saved:
+            self._save_last()
         if self.evaluator is not None:
-            if self.last_validation_step != self.step:
-                self.evaluate_restoration()
             self.test_best()
-        else:
-            # Legacy loss-only training has no restoration selection criterion.
-            self.save(self.output_dir / "checkpoints" / "last.pt")
 
     def evaluate_restoration(self):
         ec = self.config.evaluation
@@ -263,11 +260,12 @@ class Trainer:
                    "samples_seen": self.samples_seen})
         improved = self.selection.update(report.summary, self.step, self.completed_epochs)
         # All criteria have been updated before any checkpoint serializes them.
+        state = self._save_last()
         for name in improved:
             path = self.output_dir / "best" / name
             report.protocol["criterion"] = name
             report.save(path)
-            self.save(path / "checkpoint.pt")
+            save_checkpoint(path / "checkpoint.pt", state)
 
     def test_best(self):
         ec = self.config.evaluation
@@ -299,18 +297,28 @@ class Trainer:
                 "criterion": name, "split": "test", "split_checksum": self.split_checksum})
             report.save(self.output_dir / "test" / name)
 
-    def save(self, path):
-        save_checkpoint(path, {
+    @property
+    def last_path(self):
+        return self.output_dir / "checkpoints" / "last.pt"
+
+    def _state(self):
+        return {
+            "consecutive_overflows": self.consecutive_overflows,
             "format_version": 1, "model": self.model.state_dict(), "ema": self.ema.state_dict(),
             "optimizer": self.optimizer.state_dict(), "scaler": self.scaler.state_dict(),
             "step": self.step, "data_position": self.data_position,
             "best_value": self.best_value, "best_by_criterion": self.selection.best, "last_validation_step": self.last_validation_step, "samples_seen": self.samples_seen,
             "config": asdict(self.config), "split_checksum": self.split_checksum,
-            "corruption_description": self.corruption_description, "rng": capture_rng_state()})
+            "corruption_description": self.corruption_description, "rng": capture_rng_state()}
 
-    @staticmethod
-    def save_resume_copy(path, state):
-        save_checkpoint(path, state)
+    def save(self, path):
+        save_checkpoint(path, self._state())
+
+    def _save_last(self):
+        state = self._state()
+        save_checkpoint(self.last_path, state)
+        self._last_saved = True
+        return state
 
     def resume(self, path):
         state = load_checkpoint(path)
@@ -320,6 +328,7 @@ class Trainer:
         self.selection.best = state.get("best_by_criterion", {})
         self.last_validation_step = state.get("last_validation_step", -1)
         self.samples_seen = state.get("samples_seen", 0)
+        self.consecutive_overflows = state.get("consecutive_overflows", 0)
         if self.evaluator is not None and not self.selection.best:
             self.last_validation_step = -1  # legacy checkpoint: select under the new layout
         # Only operational changes and sampling settings may change on resume.
@@ -335,19 +344,29 @@ class Trainer:
                 raise ValueError(f"Resume training configuration mismatch: {key}")
         if state["split_checksum"] != self.split_checksum or state["corruption_description"] != self.corruption_description:
             raise ValueError("Resume split/corruption mismatch")
-        # Other criteria may have improved after this historical checkpoint.
-        # Their files are not part of this state: never silently mix branches.
+        position = state["data_position"]
+        epoch, offset = position["epoch"], position["batch"]
+        if (epoch < 0 or not 0 <= offset <= len(self.train_loader)
+                or (offset < len(self.train_loader) and offset % self.config.training.grad_accum_steps)):
+            raise ValueError("Resume data position mismatch")
+        completed = epoch + int(offset == len(self.train_loader))
         for name, record in self.selection.best.items():
-            path = self.output_dir / "best" / name / "checkpoint.pt"
-            if path.exists():
-                saved = load_checkpoint(path)
-                if saved["step"] != record["step"]:
-                    raise ValueError("Resume best-checkpoint history mismatch; start a new output directory")
-            else:
-                if record["step"] == state["step"]:
-                    self.save_resume_copy(path, state)
-                else:
-                    raise ValueError(f"Missing historical best checkpoint for {name}; copy its best directory before resume")
+            best_path = self.output_dir / "best" / name / "checkpoint.pt"
+            saved_step = load_checkpoint(best_path)["step"] if best_path.exists() else None
+            if saved_step == record["step"]:
+                continue
+            if record["step"] != state["step"] or (saved_step is not None and saved_step > state["step"]):
+                raise ValueError(f"Missing or mismatched historical best checkpoint for {name}")
+            # last.pt was committed before this winner could be published.
+            directory = f"epoch_{completed:04d}" if offset == len(self.train_loader) else f"step_{state['step']:08d}"
+            report = self.output_dir / "validation" / directory
+            if report.is_dir():
+                shutil.copytree(report, best_path.parent, dirs_exist_ok=True)
+                protocol_path = best_path.parent / "protocol.json"
+                protocol = json.loads(protocol_path.read_text())
+                protocol["criterion"] = name
+                protocol_path.write_text(json.dumps(protocol, indent=2))
+            save_checkpoint(best_path, state)
         self.model.load_state_dict(state["model"])
         self.optimizer.load_state_dict(state["optimizer"])
         self.ema.load_state_dict(state["ema"])
@@ -355,4 +374,6 @@ class Trainer:
         self.step = state["step"]
         self.data_position = dict(state["data_position"])
         self._iterator = None
+        self._last_saved = Path(path).resolve() == self.last_path.resolve()
+        self.resumed = True
         restore_rng_state(state["rng"])

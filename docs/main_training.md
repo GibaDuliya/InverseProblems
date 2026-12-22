@@ -83,8 +83,11 @@ checkpoint может занимать существенное время; дл
 `evaluation.criteria` — словарь `{name: {metric, mode, test}}`.
 Возможны любые включённые метрики с конечным средним. mode=min/max; равные
 значения не заменяют checkpoint. Все критерии используют одну генерацию на
-валидации. Выбор выполняется по EMA. Периодические checkpoint и last.pt в этом
-режиме не пишутся; старый короткий sweep сохранил собственный протокол.
+валидации. Выбор выполняется по EMA. После каждой валидации, включая режим
+denoising loss, обновляется `checkpoints/last.pt`. При штатном завершении
+актуальное состояние сохраняется до теста, в том числе при ранней остановке.
+`training.checkpoint_interval` по умолчанию равен `null`. Положительное целое
+дополнительно включает сохранение каждые N успешных обновлений оптимизатора.
 
 `training.early_stopping_patience` задаёт допустимое число эпох без улучшения.
 После валидации обучение останавливается, если у каждого критерия с его лучшей
@@ -99,6 +102,7 @@ runs/celeba_main_5ep/<name>/
   split.json
   metrics.jsonl
   validation/epoch_0001/{summary.json,per_image.jsonl,protocol.json,images/}
+  checkpoints/last.pt
   best/lpips/{checkpoint.pt,summary.json,per_image.jsonl,protocol.json,images/}
   best/identity/...
   best/quality/...
@@ -126,10 +130,14 @@ MUSIQ: pyiqa 0.1.13, KonIQ-10k, RGB [0,1], без внешнего resize. Вн�
 ## Продолжение и отдельная оценка
 
 Checkpoint содержит raw-веса, EMA, optimizer, RNG, позицию данных и таблицу лучших
-критериев. Возобновляется именно сохранённая лучшая точка, не последняя эпоха:
+критериев. Для продолжения увеличьте общий бюджет `max_epochs` или `max_steps`
+и используйте тот же каталог эксперимента. Для точного воспроизведения нужны
+те же данные, порядок загрузки и детерминированные вычисления в той же среде.
+Дополнительная финальная валидация может повлиять на выбор лучших моделей
+и раннюю остановку. Пример продолжения из последнего сохранённого состояния
 
 ```bash
-python -m bridge_restore.train --config configs/train.yaml --resume runs/celeba_main_5ep/medium_bm_T1/best/lpips/checkpoint.pt
+python -m bridge_restore.train --config configs/train.yaml --resume runs/celeba_main_5ep/medium_bm_T1/checkpoints/last.pt
 ```
 
 Другие лучшие checkpoint должны соответствовать сохранённой истории. Если они

@@ -61,7 +61,9 @@ def test_epoch_fit_multicriteria_and_test_flags(tiny_config, loaders, monkeypatc
     assert trainer.completed_epochs==2 and trainer.step==4
     assert trainer.samples_seen==12
     assert calls==['val','val','test','test']
-    assert not (trainer.output_dir/'checkpoints').exists()
+    last = load_checkpoint(trainer.last_path)
+    assert last["step"] == last["last_validation_step"] == 4
+    assert last["best_by_criterion"] == trainer.selection.best
     assert (trainer.output_dir/'validation/epoch_0002/summary.json').exists()
     assert not (trainer.output_dir/'test/skip').exists()
     assert trainer.model.training
@@ -120,6 +122,7 @@ def test_early_stopping_waits_for_every_criterion(tiny_config, loaders, monkeypa
     trainer.fit()
 
     assert trainer.completed_epochs == 5
+    assert load_checkpoint(trainer.last_path)["step"] == trainer.step
     assert trainer.selection.best["p"]["epoch"] == 1
     assert trainer.selection.best["m"]["epoch"] == 3
     assert calls == ["val"] * 5 + ["test"]

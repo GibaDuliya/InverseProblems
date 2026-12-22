@@ -204,7 +204,9 @@ def test_training_cycle(gpu_case):
         assert list((root/'best'/name/'images').glob('*.png'))
     assert (root/'test/psnr/summary.json').exists()
     assert not (root/'test/ssim').exists()
-    assert not (root/'checkpoints/last.pt').exists()
+    last = load_checkpoint(root/'checkpoints/last.pt')
+    assert last['step'] == last['last_validation_step'] == expected_steps
+    assert last['optimizer']['state'] and last['samples_seen'] == 10
     for epoch in (1,2): assert (root/f'validation/epoch_{epoch:04d}/summary.json').exists()
     info.update(seconds=seconds,steps=trainer.step,samples_seen=trainer.samples_seen,
         note='Cycle uses 5 train images, 16 validation, 32 test, 4 SDE steps, PSNR/SSIM. Full metrics and 100-step timing are separate modes.')

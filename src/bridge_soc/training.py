@@ -5,12 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-from tempfile import TemporaryDirectory
 
 import torch
 
 from bridge_restore.rng import capture_rng_state, restore_rng_state
-from bridge_restore.checkpoint import save_checkpoint
+from bridge_restore.checkpoint import recover_training_log, save_checkpoint
+from bridge_restore.data.build import training_iterator
 from bridge_restore.evaluation.report import safe
 from bridge_restore.evaluation.selection import BestSelection
 
@@ -37,6 +37,7 @@ class SOCTrainer:
         self.train_ids = []
         self.evaluator = None
         self.resumed = False
+        self._last_saved = False
         self.migrate_validation = False
         self.evaluation_samples = {
             split: evaluation_ids(loader.dataset, config, split)
@@ -61,6 +62,7 @@ class SOCTrainer:
             loss += result.loss.item() * weight
             reward += result.reward_values.mean().item() * weight
         self.optimizer.step()
+        self._last_saved = False
         self.step += 1
         self.samples_seen += samples
         self.train_ids.extend(key for batch in batches for key in batch["sample_id"])
@@ -102,6 +104,12 @@ class SOCTrainer:
             "evaluation_samples": self.evaluation_samples,
         }
 
+    def _save_last(self):
+        state = self._state()
+        save_checkpoint(self.last_path, state)
+        self._last_saved = True
+        return state
+
     def _publish_best(self, state):
         for name, winner in self.selection.best.items():
             if winner["step"] != state["step"]:
@@ -136,8 +144,7 @@ class SOCTrainer:
         improved = self.selection.update(report.summary, self.step, self.data_position[0])
         self.best = {key: self.selection.best["reward"][key] for key in ("step", "value")}
         self._log({"validation": report.summary, "best": self.selection.best})
-        state = self._state()
-        save_checkpoint(self.last_path, state)
+        state = self._save_last()
         if improved:
             self._publish_best(state)
 
@@ -214,39 +221,19 @@ class SOCTrainer:
         self.student.load_state_dict(state["student"])
         self.optimizer.load_state_dict(state["optimizer"])
         restore_rng_state(state["rng"])
+        self._last_saved = Path(path).resolve() == self.last_path.resolve()
         self.resumed = True
-
-    def _recover_log(self):
-        path = self.output / "metrics.jsonl"
-        if not path.exists():
-            return
-        with TemporaryDirectory(dir=self.output) as directory:
-            temporary = Path(directory) / path.name
-            with path.open() as source, temporary.open("w") as destination:
-                for line in source:
-                    try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError:
-                        break
-                    if (record["step"] <= self.step and
-                            ("validation" not in record or
-                             (self.last_validation_step is not None
-                              and record["step"] <= self.last_validation_step))):
-                        destination.write(line)
-            temporary.replace(path)
 
     def fit(self, *, final_test=True):
         loader = self.data.train_loader
         cfg = self.config.training
         if self.resumed:
-            self._recover_log()
+            recover_training_log(self.output, self.step, self.last_validation_step)
         if self.migrate_validation:
             self.validate()
         while self.step < cfg.max_steps:
             epoch, offset = self.data_position
-            loader.sampler.set_epoch(epoch)
-            loader.generator.manual_seed(self.config.seed + epoch)
-            batches = islice(loader, offset, None)
+            batches = training_iterator(loader, self.config.seed, epoch, offset)
             while self.step < cfg.max_steps:
                 group = list(islice(batches, cfg.grad_accum_steps))
                 if not group:
@@ -256,9 +243,11 @@ class SOCTrainer:
                     self._log(metrics)
                 if self.step % cfg.validation_interval == 0 or self.step == cfg.max_steps:
                     self.validate()
-                elif self.step % cfg.checkpoint_interval == 0:
-                    save_checkpoint(self.last_path, self._state())
+                elif cfg.checkpoint_interval and self.step % cfg.checkpoint_interval == 0:
+                    self._save_last()
         if self.last_validation_step != self.step:
             self.validate()
+        if not self._last_saved:
+            self._save_last()
         if final_test:
             self.test_best()

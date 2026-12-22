@@ -4,6 +4,7 @@ import random
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Sampler
+from ..rng import capture_rng_state, restore_rng_state
 from .datasets import ImagePreprocessor, RestorationDataset
 from .corruptions import Corruption, build_corruption, resolve_factory
 from .splits import SplitManifest, load_or_create_split
@@ -34,6 +35,22 @@ class EpochSampler(Sampler):
 
     def __len__(self):
         return len(self.dataset)
+
+
+def training_iterator(loader, seed, epoch, offset):
+    """Rebuild the epoch iterator without consuming training noise or dropout draws."""
+    state = capture_rng_state()
+    try:
+        if hasattr(loader.sampler, "set_epoch"):
+            loader.sampler.set_epoch(epoch)
+        if loader.generator is not None:
+            loader.generator.manual_seed(seed + epoch)
+        batches = iter(loader)
+        for _ in range(offset):
+            next(batches)
+        return batches
+    finally:
+        restore_rng_state(state)
 
 
 def seed_worker(worker_id):

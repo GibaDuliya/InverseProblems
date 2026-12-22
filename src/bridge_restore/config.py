@@ -68,7 +68,7 @@ class TrainingConfig:
     ema_decay: float = 0.999
     validation_interval: int = 500
     validation_batches: int = 10
-    checkpoint_interval: int = 1000
+    checkpoint_interval: Optional[int] = None
     log_interval: int = 50
     early_stopping_patience: Optional[int] = None
 
@@ -162,10 +162,10 @@ def validate_config(c):
     require(0 < c.sampling.start_offset < b.sigma_max - b.sigma_min, "Invalid absolute start_offset")
     require(positive_int(c.sampling.num_steps), "num_steps must be positive")
     for key in ("batch_size", "grad_accum_steps", "validation_interval",
-                "validation_batches", "checkpoint_interval", "log_interval"):
+                "validation_batches", "log_interval"):
         require(positive_int(getattr(c.training, key)), f"training.{key} must be positive")
     require(c.training.max_epochs is not None or c.training.max_steps is not None, "Set max_epochs or max_steps")
-    for key in ("max_epochs", "max_steps"):
+    for key in ("max_epochs", "max_steps", "checkpoint_interval"):
         value = getattr(c.training, key)
         require(value is None or positive_int(value), f"training.{key} must be positive or null")
     patience = c.training.early_stopping_patience

@@ -1,10 +1,33 @@
 """Atomic trusted checkpoints including optimizer, configuration and RNG."""
 from pathlib import Path
 import os
+import json
 import tempfile
 import torch
 
 from .rng import capture_rng_state, restore_rng_state
+
+
+def recover_training_log(directory, step, last_validation_step):
+    """Discard records beyond the checkpoint and any interrupted final write."""
+    path = directory / "metrics.jsonl"
+    if not path.exists():
+        return
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        temporary = Path(staging) / path.name
+        with path.open(encoding="utf-8") as source, temporary.open("w", encoding="utf-8") as destination:
+            for line in source:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    break
+                if record["step"] > step:
+                    break
+                if any(key in record for key in ("validation", "validation_loss", "early_stopping")):
+                    if last_validation_step is None or record["step"] > last_validation_step:
+                        continue
+                destination.write(line.rstrip("\n") + "\n")
+        temporary.replace(path)
 
 
 def save_checkpoint(path, state):

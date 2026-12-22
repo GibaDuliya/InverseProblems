@@ -69,7 +69,7 @@ class SOCTrainingConfig:
     max_steps: Optional[int] = None
     log_interval: int = 1
     validation_interval: int = 100
-    checkpoint_interval: int = 100
+    checkpoint_interval: Optional[int] = None
 
     def __post_init__(self):
         _positive_real(self.beta, "training.beta")
@@ -78,8 +78,9 @@ class SOCTrainingConfig:
             raise ValueError("training.device must be cpu or cuda")
         if self.max_steps is not None:
             _positive_int(self.max_steps, "training.max_steps")
-        for name in ("batch_size", "grad_accum_steps", "log_interval",
-                     "validation_interval", "checkpoint_interval"):
+        if self.checkpoint_interval is not None:
+            _positive_int(self.checkpoint_interval, "training.checkpoint_interval")
+        for name in ("batch_size", "grad_accum_steps", "log_interval", "validation_interval"):
             _positive_int(getattr(self, name), f"training.{name}")
 
 

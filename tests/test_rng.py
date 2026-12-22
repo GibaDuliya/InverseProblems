@@ -136,7 +136,7 @@ def make_soc_trainer(tiny_config, loaders, tmp_path):
     sampler = SOCSampler(bridge, num_steps=2)
     def make(name, interval=1, size=2):
         output = tmp_path / name
-        output.mkdir()
+        output.mkdir(exist_ok=True)
         cfg = replace(config, output_dir=str(output),
                       training=replace(config.training, validation_interval=interval, max_steps=4),
                       evaluation={**config.evaluation, "subset_size": size})
@@ -177,3 +177,75 @@ def test_soc_training_independent_of_validation(make_soc_trainer):
         torch.testing.assert_close((weights, optimizer), expected[:2], rtol=0, atol=0)
         assert ids == expected[2]
         assert_rng_equal(rng)
+
+
+def assert_same_training_state(full, resumed, *keys):
+    for key in (*keys, "step", "samples_seen", "data_position", "optimizer"):
+        torch.testing.assert_close(full[key], resumed[key], rtol=0, atol=0)
+    np.testing.assert_equal(full["rng"]["numpy"], resumed["rng"]["numpy"])
+    for key in ("torch", "cuda", "python"):
+        torch.testing.assert_close(full["rng"][key], resumed["rng"][key], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("mode,split", [("bm", 5), ("abm", 6)])
+def test_resume_after_final_test(tiny_config, loaders, tmp_path, mode, split, monkeypatch):
+    from bridge_restore.checkpoint import load_checkpoint
+    from bridge_restore import training
+
+    tiny_config.model.mode = mode
+    tiny_config.training.grad_accum_steps = 2
+    tiny_config.training.checkpoint_interval = None
+    tiny_config.sampling.num_steps = 2
+    tiny_config.evaluation = EvaluationConfig(enabled=True, interval=4, subset_size=2, final_test=True)
+    data = SimpleNamespace(corruption=None, test_loader=loaders[2])
+    positions = []
+    iterator = training.training_iterator
+
+    def track(loader, seed, epoch, offset):
+        positions.append((epoch, offset))
+        return iterator(loader, seed, epoch, offset)
+
+    monkeypatch.setattr(training, "training_iterator", track)
+
+    def run(name, steps, resume=False):
+        config = deepcopy(tiny_config)
+        config.output_dir = str(tmp_path / name)
+        config.training.max_steps = steps
+        seed_everything(config.seed)
+        bridge = VEBridge(**asdict(config.bridge))
+        trainer = Trainer(build_model(config.model, bridge, 8), bridge, *loaders[:2],
+                          config, "split", {}, data)
+        if resume:
+            trainer.resume(trainer.last_path)
+        trainer.fit()
+        assert (trainer.output_dir / "test/psnr/summary.json").exists()
+        return load_checkpoint(trainer.last_path)
+
+    full = run("full", 12)
+    partial = run("split", split)
+    assert partial["step"] == partial["last_validation_step"] == split
+    positions.clear()
+    resumed = run("split", 12, resume=True)
+    assert positions[0] == (split // 2, 2 * (split % 2))
+    assert_same_training_state(full, resumed, "model", "ema", "scaler", "consecutive_overflows")
+
+
+def test_soc_resume_after_final_test(make_soc_trainer):
+    from bridge_restore.checkpoint import load_checkpoint
+
+    def run(name, steps, resume=False):
+        trainer = make_soc_trainer(name, interval=4)
+        trainer.config = replace(trainer.config, training=replace(
+            trainer.config.training, max_steps=steps, grad_accum_steps=2))
+        if resume:
+            trainer.resume(trainer.last_path)
+        trainer.fit()
+        assert (trainer.output / "test/reward/summary.json").exists()
+        return load_checkpoint(trainer.last_path)
+
+    full = run("full", 12)
+    partial = run("split", 5)
+    assert partial["step"] == partial["last_validation_step"] == 5
+    resumed = run("split", 12, resume=True)
+    assert full["train_ids"] == resumed["train_ids"]
+    assert_same_training_state(full, resumed, "student")
