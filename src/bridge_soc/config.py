@@ -53,7 +53,7 @@ class RewardConfig:
     input: str
 
     def __post_init__(self):
-        if self.name != "jpeg_consistency":
+        if self.name not in {"jpeg_consistency", "clipiqa"}:
             raise ValueError("Unknown reward name")
         if self.input not in ("raw", "clipped"):
             raise ValueError("reward.input must be raw or clipped")

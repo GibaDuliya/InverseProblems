@@ -73,7 +73,12 @@ def main(argv=None):
     sampling.update({key: value for key, value in asdict(config.sampling).items() if value is not None})
     config = replace(config, sampling=replace(config.sampling, **sampling))
     sampler = SOCSampler(teacher.bridge, **sampling)
-    reward = JPEGConsistencyReward(data.corruption.subsampling).to(config.training.device)
+    if config.reward.name == "clipiqa":
+        from .rewards.clipiqa import CLIPIQAReward
+
+        reward = CLIPIQAReward(config.training.device)
+    else:
+        reward = JPEGConsistencyReward(data.corruption.subsampling).to(config.training.device)
     provenance = {
         "teacher": reference, "architecture": asdict(replace(base.model, mode=student.mode)),
         "image_size": base.data.image_size, "bridge": asdict(base.bridge), "sampling": sampling,
