@@ -1,0 +1,56 @@
+seed: 42
+output_dir: runs/soc/abm_clamp_b100_n50/clipped
+control:
+  teacher_checkpoint: runs/celeba_abm_b128_15ep/medium_abm_T1.5/best/lpips/checkpoint.pt
+  teacher_weights: ema
+  mode: abm
+sampling:
+  num_steps: 50
+  start_offset: 0.0001
+  clip_output: true
+reward:
+  name: jpeg_consistency
+  input: clipped
+training:
+  device: cuda
+  beta: 100
+  lr: 0.00001
+  batch_size: 16
+  grad_accum_steps: 1
+  max_steps: 1000
+  log_interval: 10
+  validation_interval: 100
+  checkpoint_interval: 100
+evaluation:
+  num_steps: 100
+  seed: 21
+  reward_input: clipped
+  separate_images: true
+  batch_size: 32
+  subset_seed: 42
+  subset_size: 128
+  test_subset_size: 1024
+  input_baseline: true
+  visual_samples_path: configs/visual_samples/celeba_val.json
+  test_visual_samples_path: configs/visual_samples/celeba_test_soc64.json
+  metrics:
+    psnr: {}
+    ssim: {}
+    lpips: {backbone: alex}
+    arcface: {det_size: 320, min_coverage: 0.9}
+    musiq: {batch_size: 1}
+    observation_mse: {}
+  test_metrics:
+    psnr: {}
+    ssim: {}
+    lpips: {backbone: alex}
+    arcface: {det_size: 320, min_coverage: 0.9}
+    musiq: {batch_size: 1}
+    fid: {}
+    kid: {subset_size: 1000}
+    observation_mse: {}
+    observation_mae: {}
+  criteria:
+    reward: {metric: reward, mode: max, test: true}
+    lpips: {metric: lpips, mode: min, test: false}
+    observation_mse: {metric: observation_mse, mode: min, test: false}
