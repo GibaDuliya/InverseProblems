@@ -22,13 +22,9 @@ runs/
 /20261118_013403_479445
 
 
-# Local instructions for GPU diagnostics
-/docs/gpu_checks.md
-
-/docs/slurm.md
-
 /slurm-*.out
 
 /slurm-*.err
 
+# Local documentation and research reports
 /docs/

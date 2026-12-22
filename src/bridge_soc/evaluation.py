@@ -1,10 +1,8 @@
 """SOC evaluation settings and reward metrics for the shared evaluator."""
 from dataclasses import asdict, replace
 from functools import partial
-from pathlib import Path
 
 import torch
-import yaml
 
 from bridge_restore.evaluation.config import EvaluationConfig
 from bridge_restore.evaluation.evaluator import RestorationEvaluator, evaluation_subset
@@ -18,9 +16,6 @@ from .sampling import SOCSampler
 
 def resolve_evaluation(base, config):
     profile = asdict(base.evaluation)
-    if not base.evaluation.enabled and base.data.factory.endswith(":CelebADataset"):
-        path = Path("configs/celeba_medium_abm_T1.yaml")
-        profile = yaml.safe_load(path.read_text())["evaluation"]
     options = {key: profile[key] for key in EVALUATION_FIELDS & profile.keys()}
     options.update(config.evaluation)
     for key in ("subset_size", "test_subset_size", "batch_size"):
