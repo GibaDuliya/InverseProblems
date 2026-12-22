@@ -2,9 +2,7 @@
 import argparse
 from dataclasses import asdict
 from pathlib import Path
-import random
-import numpy as np
-import torch
+from .rng import seed_everything
 from .config import load_config, save_config
 from .data import build_data
 from .data.splits import save_manifest
@@ -22,9 +20,7 @@ def main():
     output = Path(config.output_dir)
     if output.exists() and any(output.iterdir()) and not args.resume:
         raise ValueError("Output directory is nonempty; use a new directory or --resume")
-    random.seed(config.seed)
-    np.random.seed(config.seed)
-    torch.manual_seed(config.seed)
+    seed_everything(config.seed)
     data = build_data(config.data, config.split, config.corruption,
                       config.training.batch_size, config.seed)
     bridge = VEBridge(**asdict(config.bridge))
