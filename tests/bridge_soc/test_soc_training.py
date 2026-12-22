@@ -133,7 +133,6 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     assert migrated_state["train_ids"] == full_state["train_ids"][:5]
 
     observation = next(iter(data.val_loader))["xT"]
-    teacher_path.unlink()
     student, sampler = load_student(resumed)
     baseline, baseline_sampler = load_student(full)
     assert student.mode == "abm"
@@ -142,3 +141,86 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
         baseline_sampler.sample(baseline, observation, torch.Generator().manual_seed(22)).reconstruction,
         rtol=0, atol=0,
     )
+
+    # Run the shared protocol with two reward criteria in addition to reward.
+    from bridge_soc.evaluate_teacher import main as evaluate_teacher
+
+    cfg["sampling"]["clip_output"] = True
+    cfg["evaluation"].update(
+        seed=21, reward_input="clipped", separate_images=True,
+        metrics={"psnr": {}, "observation_mse": {}},
+        criteria={
+            "reward": {"metric": "reward", "mode": "max", "test": True},
+            "psnr": {"metric": "psnr", "mode": "max", "test": False},
+            "observation_mse": {"metric": "observation_mse", "mode": "min", "test": False},
+        },
+    )
+    cfg["training"]["validation_interval"] = 1
+    config_path.write_text(yaml.safe_dump(cfg))
+    evaluate_teacher(["--config", str(config_path), "--output", str(tmp_path / "shared")])
+    teacher_protocol = json.loads((tmp_path / "shared/teacher/test/protocol.json").read_text())
+    assert teacher_protocol["weights"] == "ema"
+    assert teacher_protocol["evaluation_seed"] == 21
+    assert teacher_protocol["sampler_type"] == "SOCSampler"
+    evaluate_teacher(["--config", str(config_path), "--output", str(tmp_path / "repeat"),
+                      "--validation-only"])
+    for directory in ("shared", "repeat"):
+        assert (tmp_path / directory / "teacher/val/per_image.jsonl").is_file()
+    assert (tmp_path / "shared/teacher/val/per_image.jsonl").read_bytes() == (
+        tmp_path / "repeat/teacher/val/per_image.jsonl").read_bytes()
+    assert not (tmp_path / "repeat/teacher/test").exists()
+    cfg["sampling"]["num_steps"] = 1
+    cfg["evaluation"]["num_steps"] = 2
+
+    def shared_report(self, evaluator, split, step):
+        assert self.sampler.num_steps == 1
+        assert evaluator.sampler.num_steps == 2
+        assert evaluator.seed == 21
+        result = controlled_report(self, evaluator, split, step)
+        assert result.protocol["reward"]["input"] == "clipped"
+        assert "reward_gain" not in result.summary
+        assert all("teacher/reward" not in row for row in result.per_image)
+        assert "outside_fraction" in result.summary["restoration"]
+        if split == "val":
+            result.summary["restoration"]["psnr"]["mean"] = float(step)
+            result.summary["restoration"]["observation_mse"]["mean"] = abs(step - 2.)
+        return result
+
+    monkeypatch.setattr(SOCTrainer, "_report", shared_report)
+    shared_first = run("independent_criteria", 1)
+    shared_end = run("independent_criteria", 3, resume=shared_first)
+    shared_output = shared_end.parents[1]
+    for criterion, expected_step in (("reward", 1), ("observation_mse", 2), ("psnr", 3)):
+        saved = load_checkpoint(shared_output / "best" / criterion / "checkpoint.pt")
+        assert saved["step"] == expected_step
+    state = load_checkpoint(shared_end)
+    assert len(state["train_ids"]) == state["samples_seen"]
+    test_images = shared_output / "test" / "reward" / "images"
+    assert [path.name for path in test_images.glob("*.png")] == [
+        f"{data.split_manifest.test_ids[0]}.png"]
+    assert json.loads((test_images.parent / "protocol.json").read_text())["step"] == 1
+
+
+def test_clipiqa_metrics_use_raw_terminal_and_keep_components():
+    from types import SimpleNamespace
+    from bridge_restore.sampling import SamplingResult
+    from bridge_soc.evaluation import compute_reward_metrics
+
+    class Reward:
+        def components(self, images):
+            return images.flatten(1)
+
+        def __call__(self, images, batch):
+            return self.components(images).mean(dim=1)
+
+    raw = torch.tensor([[[[-2., 0., 0.5, 1., 3.]]]])
+    result = SamplingResult(raw.clamp(-1, 1), 3, raw)
+    config = SimpleNamespace(reward=SimpleNamespace(name="clipiqa", input="clipped"),
+                             evaluation={"reward_input": "raw"})
+    scores = compute_reward_metrics(result, {}, reward=Reward(), config=config)
+    torch.testing.assert_close(scores["reward"], raw.flatten(1).mean(1))
+    torch.testing.assert_close(scores["raw_reward"], scores["reward"])
+    torch.testing.assert_close(scores["clipped_reward"], result.reconstruction.flatten(1).mean(1))
+    torch.testing.assert_close(scores["outside_fraction"], torch.tensor([0.4]))
+    assert scores["clipiqa_overall"].item() == -2
+    assert scores["clipiqa_noise"].item() == 3

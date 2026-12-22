@@ -4,13 +4,11 @@ from dataclasses import asdict, replace
 import hashlib
 from math import ceil
 from pathlib import Path
-import random
 
-import numpy as np
-import torch
 import yaml
 
 from bridge_restore.checkpoint import load_checkpoint
+from bridge_restore.rng import seed_everything
 from bridge_restore.config import config_from_dict
 from bridge_restore.data.splits import save_manifest
 
@@ -31,19 +29,8 @@ def _file_digest(path):
     return digest.hexdigest()
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--resume")
-    args = parser.parse_args(argv)
-    config = load_soc_config(args.config)
-    output = Path(config.output_dir)
-    if output.exists() and any(output.iterdir()) and args.resume is None:
-        raise ValueError("Output directory is nonempty; use a new directory or --resume")
-
-    random.seed(config.seed)
-    np.random.seed(config.seed)
-    torch.manual_seed(config.seed)
+def prepare(config):
+    seed_everything(config.seed)
     state = load_checkpoint(config.control.teacher_checkpoint)
     if state.get("kind") == "bridge_soc":
         raise ValueError("Expected a base BM/ABM teacher checkpoint")
@@ -68,7 +55,6 @@ def main(argv=None):
                  "weights": config.control.teacher_weights}
     teacher = teacher_from_state(state, config.control.teacher_weights, config.training.device)
     del state
-    student = initialize_control_denoiser(teacher, config.control)
     sampling = asdict(base.sampling)
     sampling.update({key: value for key, value in asdict(config.sampling).items() if value is not None})
     config = replace(config, sampling=replace(config.sampling, **sampling))
@@ -80,18 +66,40 @@ def main(argv=None):
     else:
         reward = JPEGConsistencyReward(data.corruption.subsampling).to(config.training.device)
     provenance = {
-        "teacher": reference, "architecture": asdict(replace(base.model, mode=student.mode)),
+        "teacher": reference, "architecture": asdict(replace(base.model, mode=config.control.mode or teacher.mode)),
         "image_size": base.data.image_size, "bridge": asdict(base.bridge), "sampling": sampling,
         "split_checksum": data.split_manifest.checksum, "corruption": data.corruption.to_config(),
         "data": asdict(base.data),
     }
+    return teacher, sampler, reward, data, config, provenance
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--resume")
+    parser.add_argument("--skip-final-test", action="store_true")
+    parser.add_argument("--smoke-output", help="Run one train batch and validation in a separate directory")
+    args = parser.parse_args(argv)
+    config = load_soc_config(args.config)
+    if args.smoke_output:
+        if args.resume:
+            parser.error("--smoke-output cannot be combined with --resume")
+        config = replace(config, output_dir=args.smoke_output,
+                         training=replace(config.training, max_steps=1, validation_interval=1))
+    output = Path(config.output_dir)
+    if output.exists() and any(output.iterdir()) and args.resume is None:
+        raise ValueError("Output directory is nonempty; use a new directory or --resume")
+
+    teacher, sampler, reward, data, config, provenance = prepare(config)
+    student = initialize_control_denoiser(teacher, config.control)
     trainer = SOCTrainer(teacher, student, sampler, reward, data, config, provenance)
     if args.resume is not None:
         trainer.resume(args.resume)
     output.mkdir(parents=True, exist_ok=True)
     (output / "config.yaml").write_text(yaml.safe_dump(asdict(config), sort_keys=False), encoding="utf-8")
     save_manifest(data.split_manifest, output / "split.json")
-    trainer.fit()
+    trainer.fit(final_test=not (args.smoke_output or args.skip_final_test))
 
 
 if __name__ == "__main__":
