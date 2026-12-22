@@ -8,6 +8,7 @@ from .bridge import broadcast
 class SamplingResult:
     reconstruction: torch.Tensor
     nfe: int
+    raw_reconstruction: torch.Tensor
 
 
 def positive_time_grid(bridge, num_steps, start_offset, device):
@@ -53,8 +54,7 @@ class SDESampler:
             result = denoiser(x, grid[-1].expand(x.shape[0]), observation=observation)
             if not torch.isfinite(result).all():
                 raise FloatingPointError("Nonfinite reconstruction; inspect scales/grid/checkpoint")
-            if self.clip_output:
-                result = result.clamp(-1, 1)
-            return SamplingResult(result, self.num_steps + 1)
+            reconstruction = result.clamp(-1, 1) if self.clip_output else result
+            return SamplingResult(reconstruction, self.num_steps + 1, result)
         finally:
             denoiser.train(training)

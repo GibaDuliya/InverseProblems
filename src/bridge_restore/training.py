@@ -12,7 +12,8 @@ from dataclasses import replace
 from .evaluation import RestorationEvaluator
 from .sampling import SDESampler
 import torch
-from .checkpoint import capture_rng_state, restore_rng_state, save_checkpoint, load_checkpoint
+from .rng import capture_rng_state, restore_rng_state, isolated_rng, resolve_evaluation_seed
+from .checkpoint import save_checkpoint, load_checkpoint
 
 
 class EMA:
@@ -78,13 +79,14 @@ class Trainer:
         self.selection = BestSelection(config.evaluation.resolved_criteria())
         self.last_validation_step = -1
         self.samples_seen = 0
+        self.validation_seed = resolve_evaluation_seed(config.seed, config.evaluation.seed, "val")
         self.evaluator = None
         self.data_bundle = data_bundle
         if config.evaluation.enabled:
             if data_bundle is None: raise ValueError("Evaluation requires DataBundle")
             self.evaluation_model = copy.deepcopy(self.model).eval().requires_grad_(False) if config.evaluation.weights == "ema" else self.model
             self.evaluator = RestorationEvaluator(val_loader.dataset, data_bundle.corruption,
-                SDESampler(bridge, **asdict(config.sampling)), config.evaluation, self.device)
+                SDESampler(bridge, **asdict(config.sampling)), config.evaluation, self.device, seed=self.validation_seed)
 
 
     def _autocast(self):
@@ -158,9 +160,13 @@ class Trainer:
 
     @torch.no_grad()
     def validate(self):
+        with isolated_rng(self.validation_seed):
+            return self._validation_loss()
+
+    def _validation_loss(self):
         was_training = self.model.training
         self.model.eval()
-        generator = torch.Generator(device=self.device).manual_seed(self.config.seed + 100000)
+        generator = torch.Generator(device=self.device).manual_seed(self.validation_seed)
         total, count = 0., 0
         try:
             for index, batch in enumerate(tqdm(self.val_loader, desc="Validation loss", unit="batch", leave=False)):
@@ -274,7 +280,8 @@ class Trainer:
         # Release validation metric networks before loading test metrics.
         self.evaluator = None
         evaluator = RestorationEvaluator(self.data_bundle.test_loader.dataset, self.data_bundle.corruption,
-            SDESampler(self.bridge, **asdict(self.config.sampling)), test_config, self.device, split="test")
+            SDESampler(self.bridge, **asdict(self.config.sampling)), test_config, self.device,
+            split="test", seed=resolve_evaluation_seed(self.config.seed, ec.seed, "test"))
         model = self.evaluation_model if ec.weights == "ema" else copy.deepcopy(self.model)
         tested = {}
         for name in selected:

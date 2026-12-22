@@ -39,6 +39,8 @@ def test_legacy_and_soc_stochastic_steps():
     generator = torch.Generator().manual_seed(5)
     sample = soc.sample(model, xT, generator, clip_output=True)
     torch.testing.assert_close(sample.reconstruction, rollout.terminal.clamp(-1, 1))
+    torch.testing.assert_close(sample.raw_reconstruction, rollout.terminal)
+    torch.testing.assert_close(legacy.raw_reconstruction, denoised)
     assert sample.nfe == legacy.nfe == 4
     assert model.training
 

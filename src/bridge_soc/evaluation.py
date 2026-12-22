@@ -1,20 +1,19 @@
-"""Measure SOC reward and restoration metrics on the same reconstructions."""
-from contextlib import contextmanager
+"""SOC evaluation settings and reward metrics for the shared evaluator."""
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
-import random
 
-import numpy as np
 import torch
 import yaml
 
-from bridge_restore.checkpoint import capture_rng_state, restore_rng_state
 from bridge_restore.evaluation.config import EvaluationConfig
 from bridge_restore.evaluation.evaluator import RestorationEvaluator, evaluation_subset
-from bridge_restore.sampling import SamplingResult
+from bridge_restore.evaluation.selection import validate_criteria
+from bridge_restore.rng import resolve_evaluation_seed
 
 from .adjoint_matching import reward_image
 from .config import EVALUATION_FIELDS
+from .sampling import SOCSampler
 
 
 def resolve_evaluation(base, config):
@@ -37,12 +36,23 @@ def resolve_evaluation(base, config):
             continue
         if not isinstance(metrics, dict) or not metrics or "reward" in metrics:
             raise ValueError(f"evaluation.{key} must specify restoration metrics")
+    if "seed" in options and (type(options["seed"]) is not int or not 0 <= options["seed"] < 2**32):
+        raise ValueError("evaluation.seed must be a nonnegative 32-bit seed")
+    if options.get("reward_input", config.reward.input) not in ("raw", "clipped"):
+        raise ValueError("evaluation.reward_input must be raw or clipped")
+    if "criteria" in options:
+        validate_criteria(options["criteria"], {"reward", *options["metrics"]})
+        if options["criteria"].get("reward") != {"metric": "reward", "mode": "max", "test": True}:
+            raise ValueError("SOC requires maximization of reward for its final test")
+        if any(rule["test"] for name, rule in options["criteria"].items() if name != "reward"):
+            raise ValueError("SOC tests only the reward winner")
     return options
 
 
 def split_config(config, split):
     # EvaluationConfig validates a baseline criterion. SOC selection is handled by the trainer.
-    profile = EvaluationConfig(**config.evaluation, enabled=True, weights="raw",
+    profile = EvaluationConfig(**{key: value for key, value in config.evaluation.items()
+                                  if key in EVALUATION_FIELDS}, enabled=True, weights="raw",
                                interval=config.training.validation_interval,
                                selection_metric=next(iter(config.evaluation["metrics"])))
     if split == "val":
@@ -61,18 +71,6 @@ def evaluation_ids(dataset, config, split):
     return {"sample_ids": [dataset.sample_ids[i] for i in indices], "visual_ids": visual_ids}
 
 
-@contextmanager
-def isolated_rng(seed):
-    state = capture_rng_state()
-    try:
-        random.seed(seed)
-        np.random.seed(seed)
-        torch.manual_seed(seed)
-        yield
-    finally:
-        restore_rng_state(state)
-
-
 def to_device(value, device):
     if isinstance(value, torch.Tensor):
         return value.to(device)
@@ -83,61 +81,49 @@ def to_device(value, device):
     return value
 
 
-class SOCEvaluator:
-    def __init__(self, data, sampler, reward, config, split):
-        self.device = config.training.device
-        self.sampler, self.reward, self.config = sampler, reward, config
-        self.seed = (config.seed + (1 if split == "val" else 2)) % 2**32
-        self.split = split
-        self.teacher_rewards = {}
-        dataset = (data.val_loader if split == "val" else data.test_loader).dataset
-        with isolated_rng(self.seed):
-            self.evaluator = RestorationEvaluator(dataset, data.corruption, sampler,
-                                                  split_config(config, split), self.device, split)
+def build_evaluator(data, sampler, config, split):
+    profile = split_config(config, split)
+    seed = resolve_evaluation_seed(config.seed, config.evaluation.get("seed"), split)
+    num_steps = config.evaluation.get("num_steps", sampler.num_steps)
+    if num_steps != sampler.num_steps:
+        sampler = SOCSampler(sampler.bridge, num_steps=num_steps,
+                             start_offset=sampler.start_offset, clip_output=sampler.clip_output)
+    loader = data.val_loader if split == "val" else data.test_loader
+    return RestorationEvaluator(loader.dataset, data.corruption, sampler, profile,
+                                config.training.device, split, seed=seed)
 
-    def _rewards(self, terminal, batch):
-        values = self.reward(reward_image(terminal, self.config.reward.input), batch)
-        if values.shape != (len(terminal),) or not torch.isfinite(values).all():
-            raise ValueError("Evaluation reward must return one finite scalar per image")
-        return values.detach().cpu().tolist()
 
-    def evaluate(self, student, teacher):
-        def generator():
-            return torch.Generator(device=self.device).manual_seed(self.seed)
+def compute_reward_metrics(result, batch, *, reward, config):
+    terminal = result.raw_reconstruction
+    mode = config.evaluation.get("reward_input", config.reward.input)
+    images = reward_image(terminal, mode)
+    batch = to_device(batch, terminal.device)
+    metrics = {}
+    if config.reward.name == "clipiqa":
+        components = reward.components(images)
+        names = ("overall", "sharpness", "edges", "resolution", "noise")
+        for name, scores in zip(names, components.unbind(dim=1)):
+            metrics[f"clipiqa_{name}"] = scores
+        values = components.mean(dim=1)
+    else:
+        values = reward(images, batch)
+    metrics["reward"] = values
+    if "reward_input" in config.evaluation:
+        metrics["raw_reward"] = values if mode == "raw" else reward(terminal, batch)
+        metrics["clipped_reward"] = values if mode == "clipped" else reward(terminal.clamp(-1, 1), batch)
+        metrics["outside_fraction"] = (terminal.abs() > 1).flatten(1).float().mean(1)
+    return metrics
 
-        student_rng, teacher_rng = generator(), generator()
-        student_rewards = {}
-        teacher_rewards = {}
 
-        def sample_batch(model, batch, observation):
-            # x0 and xT are already handled by RestorationEvaluator.
-            metadata = {key: to_device(value, self.device) for key, value in batch.items()
-                        if key not in ("x0", "xT")}
-            metadata.update(xT=observation, x0=batch["x0"].to(self.device))
-            ids = batch["sample_id"]
-            result = self.sampler.sample(model, observation, student_rng, clip_output=False)
-            terminal = result.reconstruction
-            student_rewards.update(zip(ids, self._rewards(terminal, metadata)))
-            if not self.teacher_rewards:
-                reference = self.sampler.sample(teacher, observation, teacher_rng, clip_output=False)
-                teacher_rewards.update(zip(ids, self._rewards(reference.reconstruction, metadata)))
-            reconstruction = terminal.clamp(-1, 1) if self.sampler.clip_output else terminal
-            return SamplingResult(reconstruction, result.nfe)
-
-        with isolated_rng(self.seed):
-            report = self.evaluator.evaluate(student, sample_batch=sample_batch)
-        if not self.teacher_rewards:
-            self.teacher_rewards = teacher_rewards
-        count = report.summary["samples"]
-        mean = sum(student_rewards.values()) / count
-        teacher_mean = sum(self.teacher_rewards.values()) / count
-        report.summary["restoration"]["reward"] = {"mean": mean}
-        report.summary.update(teacher_reward_mean=teacher_mean, reward_gain=mean - teacher_mean)
-        for row in report.per_image:
-            key = row["sample_id"]
-            row.update({"restoration/reward": student_rewards[key],
-                        "teacher/reward": self.teacher_rewards[key]})
-        report.protocol.update(split=self.split, weights="raw", nfe=report.summary["nfe"],
-                               reward=asdict(self.config.reward), evaluation_seed=self.seed,
-                               evaluation_noise="fixed per split and batch order, shared with teacher")
-        return report
+def evaluate_model(evaluator, model, reward, config, provenance, *, weights):
+    extra_metrics = partial(compute_reward_metrics, reward=reward, config=config)
+    report = evaluator.evaluate(model, extra_metrics=extra_metrics)
+    mode = config.evaluation.get("reward_input", config.reward.input)
+    report.protocol["config"]["weights"] = weights
+    report.protocol.update(
+        split=evaluator.split, weights=weights, nfe=report.summary["nfe"],
+        reward={"name": config.reward.name, "input": mode},
+        teacher=provenance["teacher"], bridge=provenance["bridge"],
+        split_checksum=provenance["split_checksum"], corruption=provenance["corruption"],
+    )
+    return report

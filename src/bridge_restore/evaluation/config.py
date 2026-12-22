@@ -20,8 +20,11 @@ class EvaluationConfig:
     test_metrics: Optional[dict] = None
     visual_samples_path: Optional[str] = None
     test_visual_samples_path: Optional[str] = None
+    seed: Optional[int] = None
 
     def __post_init__(self):
+        if self.seed is not None and (type(self.seed) is not int or not 0 <= self.seed < 2**32):
+            raise ValueError("evaluation.seed must be a nonnegative 32-bit integer")
         if self.weights not in ("raw", "ema") or self.unit not in ("step", "epoch"): raise ValueError("Invalid evaluation weights/unit")
         if self.interval < 1 or self.batch_size < 1: raise ValueError("Invalid evaluation interval/batch size")
         if any(x is not None and x < 1 for x in (self.subset_size, self.test_subset_size)): raise ValueError("Invalid subset size")

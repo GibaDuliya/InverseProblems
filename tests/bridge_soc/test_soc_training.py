@@ -117,6 +117,7 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     cfg["training"]["grad_accum_steps"] = 1
     legacy = run("legacy_source", 1)
     legacy_state = load_checkpoint(legacy)
+    legacy_state.pop("train_ids")
     for key in ("soc_protocol_version", "best", "last_validation_step", "samples_seen", "evaluation_samples"):
         del legacy_state[key]
     legacy_state["config"]["training"].pop("grad_accum_steps")
@@ -129,6 +130,7 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     assert migrated_state["best"] == {"step": 1, "value": -1.}
     assert migrated_state["last_validation_step"] == 3
     assert migrated_state["samples_seen"] == 5
+    assert migrated_state["train_ids"] == full_state["train_ids"][:5]
 
     observation = next(iter(data.val_loader))["xT"]
     teacher_path.unlink()

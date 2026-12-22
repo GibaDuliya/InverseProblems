@@ -43,7 +43,7 @@ def test_real_quality_evaluator_when_requested(tmp_path):
             return {'x0':2*x-1,'xT':2*JPEGCorruption()(x)-1,'sample_id':self.sample_ids[i]}
     class Sampler:
         num_steps=1;start_offset=.001;clip_output=True
-        def sample(self,model,x):return SimpleNamespace(reconstruction=x,nfe=0)
+        def sample(self,model,x,generator=None):return SimpleNamespace(reconstruction=x,nfe=0)
     config=EvaluationConfig(subset_size=2,batch_size=2,metrics={
         'arcface':{'root':os.environ['INSIGHTFACE_ROOT']},'musiq':{}},
         criteria={'id':{'metric':'arcface','mode':'max','test':False}})

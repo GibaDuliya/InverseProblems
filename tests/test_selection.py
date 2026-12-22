@@ -37,7 +37,7 @@ def test_epoch_fit_multicriteria_and_test_flags(tiny_config, loaders, monkeypatc
     import bridge_restore.training as module
     calls=[]
     class Evaluator:
-        def __init__(self, dataset, corruption, sampler, config, device, split='val'):
+        def __init__(self, dataset, corruption, sampler, config, device, split='val', *, seed):
             self.split=split
             self.n=0
         def evaluate(self, model):

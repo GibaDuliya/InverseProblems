@@ -37,7 +37,7 @@ def test_visual_panel_included_ordered_and_saved(tmp_path):
     class Sampler:
         num_steps=1; start_offset=.001; clip_output=True
         calls=0
-        def sample(self, model, observation):
+        def sample(self, model, observation, generator=None):
             self.calls += 1
             return SimpleNamespace(reconstruction=observation, nfe=2)
     path = tmp_path/'ids.json'

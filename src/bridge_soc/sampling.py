@@ -72,7 +72,7 @@ class SOCSampler:
     def sample(self, denoiser, observation, generator=None, *, clip_output=None):
         terminal = self._generate(denoiser, observation, generator)
         clip = self.clip_output if clip_output is None else clip_output
-        return SamplingResult(terminal.clamp(-1, 1) if clip else terminal, self.num_intervals)
+        return SamplingResult(terminal.clamp(-1, 1) if clip else terminal, self.num_intervals, terminal)
 
     def rollout(self, denoiser, observation, indices, generator=None):
         return self._generate(denoiser, observation, generator, indices)

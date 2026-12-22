@@ -89,6 +89,9 @@ EVALUATION_FIELDS = {
 }
 
 
+SOC_EVALUATION_FIELDS = {"seed", "reward_input", "criteria", "separate_images", "num_steps"}
+
+
 @dataclass(frozen=True)
 class SOCConfig:
     control: ControlConfig
@@ -100,8 +103,10 @@ class SOCConfig:
     output_dir: str = "runs/soc/jpeg"
 
     def __post_init__(self):
-        if not isinstance(self.evaluation, dict) or self.evaluation.keys() - EVALUATION_FIELDS:
+        if not isinstance(self.evaluation, dict) or self.evaluation.keys() - (EVALUATION_FIELDS | SOC_EVALUATION_FIELDS):
             raise ValueError("Unknown or invalid SOC evaluation override")
+        if "num_steps" in self.evaluation:
+            _positive_int(self.evaluation["num_steps"], "evaluation.num_steps")
         if type(self.seed) is not int or not 0 <= self.seed < 2**32 - 2:
             raise ValueError("seed must be a nonnegative 32-bit seed")
         if not isinstance(self.output_dir, str) or not self.output_dir.strip():
@@ -125,6 +130,9 @@ def load_soc_config(path):
         raise ValueError("SOC configuration must be a YAML mapping")
     if isinstance(values.get("training"), dict) and "validation_batches" in values["training"]:
         raise ValueError("Replace training.validation_batches with evaluation.subset_size (images)")
+    evaluation = values.get("evaluation")
+    if isinstance(evaluation, dict) and evaluation.get("seed") is None:
+        evaluation.pop("seed", None)
     sections = {"control": ControlConfig, "reward": RewardConfig,
                 "training": SOCTrainingConfig, "sampling": SOCSamplingConfig}
     for name, schema in sections.items():

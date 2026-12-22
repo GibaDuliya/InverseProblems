@@ -1,6 +1,7 @@
 """Train an on-policy SOC student and select it by validation reward."""
 from dataclasses import asdict
 from itertools import islice
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -11,10 +12,11 @@ import torch
 from bridge_restore.rng import capture_rng_state, restore_rng_state
 from bridge_restore.checkpoint import save_checkpoint
 from bridge_restore.evaluation.report import safe
+from bridge_restore.evaluation.selection import BestSelection
 
 from .adjoint_matching import adjoint_matching_loss
 from .checkpoint import load_soc_checkpoint
-from .evaluation import SOCEvaluator, evaluation_ids, to_device
+from .evaluation import build_evaluator, evaluate_model, evaluation_ids, to_device
 
 
 class SOCTrainer:
@@ -29,6 +31,10 @@ class SOCTrainer:
         self.data_position = (0, 0)
         self.last_validation_step = None
         self.best = None
+        criteria = config.evaluation.get("criteria", {
+            "reward": {"metric": "reward", "mode": "max", "test": True}})
+        self.selection = BestSelection(criteria)
+        self.train_ids = []
         self.evaluator = None
         self.resumed = False
         self.migrate_validation = False
@@ -57,6 +63,7 @@ class SOCTrainer:
         self.optimizer.step()
         self.step += 1
         self.samples_seen += samples
+        self.train_ids.extend(key for batch in batches for key in batch["sample_id"])
         epoch, offset = self.data_position
         if offset + len(batches) == len(self.data.train_loader):
             self.data_position = (epoch + 1, 0)
@@ -90,37 +97,45 @@ class SOCTrainer:
             "step": self.step, "samples_seen": self.samples_seen, "data_position": self.data_position,
             "rng": capture_rng_state(),
             "best": self.best, "last_validation_step": self.last_validation_step,
+            "best_by_criterion": self.selection.best, "train_ids": self.train_ids,
+            "train_ids_sha256": hashlib.sha256(json.dumps(self.train_ids).encode()).hexdigest(),
             "evaluation_samples": self.evaluation_samples,
         }
 
     def _publish_best(self, state):
-        # last.pt commits the selection first. If publishing is interrupted, it
-        # contains the winning weights and points to the complete val report.
-        self.best_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(self._validation_path(state["step"]), self.best_path.parent, dirs_exist_ok=True)
-        save_checkpoint(self.best_path, state)
+        for name, winner in self.selection.best.items():
+            if winner["step"] != state["step"]:
+                continue
+            directory = self.output / "best" / name
+            directory.mkdir(parents=True, exist_ok=True)
+            report_path = self._validation_path(state["step"])
+            if self.config.evaluation.get("separate_images"):
+                (directory / "validation.json").write_text(json.dumps({
+                    "report": str(report_path.relative_to(self.output)), **winner}))
+            else:
+                shutil.copytree(report_path, directory, dirs_exist_ok=True)
+            save_checkpoint(directory / "checkpoint.pt", state)
 
     def _report(self, evaluator, split, step):
-        report = evaluator.evaluate(self.student, self.teacher)
+        report = evaluate_model(evaluator, self.student, self.reward, self.config,
+                                self.provenance, weights="raw")
         ids = self.evaluation_samples[split]
         if (report.protocol["sample_ids"] != ids["sample_ids"]
                 or report.protocol["visual_sample_ids"] != ids["visual_ids"]):
             raise ValueError(f"SOC {split} evaluation samples changed")
-        report.protocol.update(step=step, split_checksum=self.provenance["split_checksum"],
-                               teacher=self.provenance["teacher"], criterion="reward")
+        report.protocol.update(step=step, criterion="reward", training_reward_input=self.config.reward.input)
         return report
 
     def validate(self):
         if self.evaluator is None:
-            self.evaluator = SOCEvaluator(self.data, self.sampler, self.reward, self.config, "val")
+            self.evaluator = build_evaluator(self.data, self.sampler, self.config, "val")
         report = self._report(self.evaluator, "val", self.step)
-        report.save(self._validation_path(self.step))
+        report.save(self._validation_path(self.step),
+                    separate_images=self.config.evaluation.get("separate_images", False))
         self.last_validation_step = self.step
-        value = report.summary["restoration"]["reward"]["mean"]
-        improved = self.best is None or value > self.best["value"]
-        if improved:
-            self.best = {"step": self.step, "value": value}
-        self._log({"validation": report.summary, "best": self.best})
+        improved = self.selection.update(report.summary, self.step, self.data_position[0])
+        self.best = {key: self.selection.best["reward"][key] for key in ("step", "value")}
+        self._log({"validation": report.summary, "best": self.selection.best})
         state = self._state()
         save_checkpoint(self.last_path, state)
         if improved:
@@ -129,11 +144,14 @@ class SOCTrainer:
     def test_best(self):
         self.evaluator = None
         state = load_soc_checkpoint(self.best_path)
+        self.optimizer.zero_grad(set_to_none=True)
+        self.optimizer.state.clear()
         self.student.load_state_dict(state["student"])
-        evaluator = SOCEvaluator(self.data, self.sampler, self.reward, self.config, "test")
+        evaluator = build_evaluator(self.data, self.sampler, self.config, "test")
         report = self._report(evaluator, "test", state["step"])
         report.protocol["selection"] = self.best
-        report.save(self.output / "test" / "reward")
+        report.save(self.output / "test" / "reward",
+                    separate_images=self.config.evaluation.get("separate_images", False))
 
     def resume(self, path):
         state = load_soc_checkpoint(path)
@@ -159,6 +177,15 @@ class SOCTrainer:
                 or epoch * steps_per_pass + offset // accumulation != self.step):
             raise ValueError("SOC resume mismatch for data position")
         self.samples_seen = epoch * len(loader.dataset) + offset * loader.batch_size
+        self.train_ids = state.get("train_ids", [])
+        if not self.train_ids and self.samples_seen:
+            # Older runs only recorded IDs when a teacher baseline was configured.
+            for index in range(epoch + 1):
+                loader.sampler.set_epoch(index)
+                count = len(loader.dataset) if index < epoch else offset * loader.batch_size
+                self.train_ids.extend(loader.dataset.sample_ids[i] for i in islice(loader.sampler, count))
+        if len(self.train_ids) != self.samples_seen:
+            raise ValueError("SOC resume mismatch for training IDs")
         if state.get("soc_protocol_version"):
             if (original["training"]["validation_interval"] != current["training"]["validation_interval"]
                     or original["evaluation"] != current["evaluation"]
@@ -168,16 +195,20 @@ class SOCTrainer:
                 raise ValueError("SOC resume mismatch for samples_seen")
             self.best = state["best"]
             self.last_validation_step = state["last_validation_step"]
-            if self.best:
-                best_step = self.best["step"]
+            self.selection.best = state.get("best_by_criterion") or (
+                {"reward": {**self.best, "epoch": epoch}} if self.best else {})
+            for name, winner in self.selection.best.items():
+                best_step = winner["step"]
                 report_path = self._validation_path(best_step)
-                if not all((report_path / name).is_file()
-                           for name in ("protocol.json", "summary.json", "per_image.jsonl")):
+                if not all((report_path / filename).is_file()
+                           for filename in ("protocol.json", "summary.json", "per_image.jsonl")):
                     raise ValueError(f"Missing historical SOC validation report: {report_path}")
-                if best_step == self.step:
-                    self._publish_best(state)
-                elif not self.best_path.is_file() or load_soc_checkpoint(self.best_path)["best"] != self.best:
-                    raise ValueError(f"SOC resume mismatch for historical best: {self.best_path}")
+                if best_step != self.step:
+                    path = self.output / "best" / name / "checkpoint.pt"
+                    if not path.is_file() or load_soc_checkpoint(path)["step"] != best_step:
+                        raise ValueError(f"SOC resume mismatch for historical best: {path}")
+            if any(winner["step"] == self.step for winner in self.selection.best.values()):
+                self._publish_best(state)
         else:
             self.migrate_validation = True
         self.student.load_state_dict(state["student"])
@@ -204,7 +235,7 @@ class SOCTrainer:
                         destination.write(line)
             temporary.replace(path)
 
-    def fit(self):
+    def fit(self, *, final_test=True):
         loader = self.data.train_loader
         cfg = self.config.training
         if self.resumed:
@@ -229,4 +260,5 @@ class SOCTrainer:
                     save_checkpoint(self.last_path, self._state())
         if self.last_validation_step != self.step:
             self.validate()
-        self.test_best()
+        if final_test:
+            self.test_best()
