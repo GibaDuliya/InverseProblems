@@ -91,8 +91,12 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     resumed_state = load_checkpoint(resumed)
     full_state = load_checkpoint(full)
     resumed_weights = resumed_state["student"]
-    for key in ("student", "optimizer", "rollout_rng", "data_position", "samples_seen", "best"):
+    assert "rollout_rng" not in resumed_state
+    for key in ("student", "optimizer", "data_position", "samples_seen", "best"):
         torch.testing.assert_close(resumed_state[key], full_state[key], rtol=0, atol=0)
+    np.testing.assert_equal(resumed_state["rng"]["numpy"], full_state["rng"]["numpy"])
+    for key in ("python", "torch", "cuda"):
+        torch.testing.assert_close(resumed_state["rng"][key], full_state["rng"][key], rtol=0, atol=0)
     assert resumed_state["step"] == 3
     assert resumed_state["samples_seen"] == 9
     assert any(not torch.equal(first_state["student"][key], value) for key, value in resumed_weights.items())

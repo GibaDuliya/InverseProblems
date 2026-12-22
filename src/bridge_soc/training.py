@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from bridge_restore.checkpoint import capture_rng_state, restore_rng_state, save_checkpoint
+from bridge_restore.rng import capture_rng_state, restore_rng_state
+from bridge_restore.checkpoint import save_checkpoint
 from bridge_restore.evaluation.report import safe
 
 from .adjoint_matching import adjoint_matching_loss
@@ -24,7 +25,6 @@ class SOCTrainer:
         self.config, self.provenance = config, provenance
         self.output = Path(config.output_dir)
         self.optimizer = torch.optim.Adam(student.parameters(), lr=config.training.lr)
-        self.generator = torch.Generator(device=config.training.device).manual_seed(config.seed)
         self.step = self.samples_seen = 0
         self.data_position = (0, 0)
         self.last_validation_step = None
@@ -47,7 +47,6 @@ class SOCTrainer:
                 self.teacher, self.student, self.sampler, self.reward,
                 to_device(batch, self.config.training.device),
                 beta=self.config.training.beta, reward_input=self.config.reward.input,
-                generator=self.generator,
             )
             if not torch.isfinite(result.loss):
                 raise FloatingPointError("Nonfinite AM loss")
@@ -89,7 +88,7 @@ class SOCTrainer:
             **self.provenance, "config": asdict(self.config),
             "student": self.student.state_dict(), "optimizer": self.optimizer.state_dict(),
             "step": self.step, "samples_seen": self.samples_seen, "data_position": self.data_position,
-            "rng": capture_rng_state(), "rollout_rng": self.generator.get_state(),
+            "rng": capture_rng_state(),
             "best": self.best, "last_validation_step": self.last_validation_step,
             "evaluation_samples": self.evaluation_samples,
         }
@@ -183,7 +182,6 @@ class SOCTrainer:
             self.migrate_validation = True
         self.student.load_state_dict(state["student"])
         self.optimizer.load_state_dict(state["optimizer"])
-        self.generator.set_state(state["rollout_rng"])
         restore_rng_state(state["rng"])
         self.resumed = True
 
