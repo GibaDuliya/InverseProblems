@@ -11,7 +11,7 @@ dependencies = ["torch>=2.4,<3", "numpy>=1.23,<2", "Pillow>=9.1", "PyYAML>=6", "
 
 [project.optional-dependencies]
 eval = ["torchmetrics>=1.4,<2", "torch-fidelity>=0.3,<0.4", "lpips>=0.1.4,<0.2", "torchvision>=0.19"]
-quality = ["pyiqa==0.1.13", "insightface==0.7.3", "onnxruntime>=1.17,<2", "opencv-python<4.12", "opencv-python-headless<4.12"]
+quality = ["pyiqa==0.1.13", "insightface==0.7.3", "onnxruntime-gpu==1.20.2", "opencv-python<4.12", "opencv-python-headless<4.12"]
 test = ["pytest>=7"]
 soc-jpeg = ["jpeglib>=1.0.2,<2"]
 

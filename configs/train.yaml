@@ -73,6 +73,7 @@ evaluation:
     arcface: &id004
       det_size: 320
       min_coverage: 0.9
+      batch_size: 128
     musiq: &id005
       batch_size: 16
   input_baseline: true

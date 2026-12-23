@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
@@ -25,12 +27,39 @@ def test_identity_rgb_to_bgr():
     np.testing.assert_array_equal(ArcFaceMetric._bgr(red),np.array([[[[0,0,255]]]],dtype=np.uint8))
 
 
+def test_identity_requires_cuda():
+    with pytest.raises(RuntimeError, match="requires a CUDA device"):
+        ArcFaceMetric("cpu")
+
+
+def test_identity_recognition_chunks_preserve_sample_order(monkeypatch):
+    metric = ArcFaceMetric.__new__(ArcFaceMetric)
+    metric.batch_size = 2
+    metric.align = SimpleNamespace(norm_crop=lambda image, **kwargs: image)
+    sizes = []
+
+    def get_feat(crops):
+        sizes.append(len(crops))
+        return np.tile(np.array([[1., 0.]], dtype=np.float32), (len(crops), 1))
+
+    metric.recognition = SimpleNamespace(get_feat=get_feat)
+    references = {
+        "a": (None, np.array([1., 0.])), "b": None,
+        "c": (None, np.array([0., 1.])), "d": (None, np.array([-1., 0.])),
+    }
+    monkeypatch.setattr(metric, "_reference", lambda key, image: references[key])
+    images = torch.zeros(4, 3, 8, 8)
+    scores = metric.values_for(MetricBatch(images, images, list(references)))
+    assert sizes == [2, 1]
+    torch.testing.assert_close(scores, torch.tensor([1., float("nan"), 0., -1.]), equal_nan=True)
+
+
 def test_real_quality_evaluator_when_requested(tmp_path):
     import os
     if os.environ.get('BRIDGE_QUALITY_SMOKE') != '1':
         pytest.skip('Opt-in: requires real pretrained weights and local CelebA')
     from pathlib import Path
-    from types import SimpleNamespace
+    assert torch.cuda.is_available(), "ArcFace quality smoke test requires CUDA"
     from bridge_restore.data.datasets import read_rgb, ImagePreprocessor
     from bridge_restore.data.corruptions import JPEGCorruption
     from bridge_restore.evaluation import EvaluationConfig, RestorationEvaluator
@@ -45,10 +74,14 @@ def test_real_quality_evaluator_when_requested(tmp_path):
         num_steps=1;start_offset=.001;clip_output=True
         def sample(self,model,x,generator=None):return SimpleNamespace(reconstruction=x,nfe=0)
     config=EvaluationConfig(subset_size=2,batch_size=2,metrics={
-        'arcface':{'root':os.environ['INSIGHTFACE_ROOT']},'musiq':{}},
+        'arcface':{'root':os.environ['INSIGHTFACE_ROOT'], 'batch_size':1},'musiq':{}},
         criteria={'id':{'metric':'arcface','mode':'max','test':False}})
-    evaluator=RestorationEvaluator(Pairs(),JPEGCorruption(),Sampler(),config,'cpu')
-    assert evaluator.baseline['arcface'].app is evaluator.metrics['arcface'].app
+    evaluator=RestorationEvaluator(Pairs(),JPEGCorruption(),Sampler(),config,'cuda')
+    arcface = evaluator.metrics['arcface']
+    assert evaluator.baseline['arcface'].detector is arcface.detector
+    assert evaluator.baseline['arcface'].recognition is arcface.recognition
+    assert arcface.detector.session.get_providers()[0] == 'CUDAExecutionProvider'
+    assert arcface.recognition.session.get_providers()[0] == 'CUDAExecutionProvider'
     assert evaluator.baseline['musiq'].network is evaluator.metrics['musiq'].network
     for _ in range(2):
         report=evaluator.evaluate(torch.nn.Identity())

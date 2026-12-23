@@ -13,6 +13,7 @@ metrics:
   arcface:
     det_size: 320
     min_coverage: 0.9
+    batch_size: 128
   musiq:
     batch_size: 16
   fid: {}
