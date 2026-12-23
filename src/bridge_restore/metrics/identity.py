@@ -41,6 +41,8 @@ class ArcFaceMetric(Metric):
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1
+        # Buffalo_l declares a single-image output shape even for batched inference.
+        options.log_severity_level = 3
         providers = [("CUDAExecutionProvider", self.provider_options)]
 
         def load_model(filename, model_class):
@@ -97,8 +99,11 @@ class ArcFaceMetric(Metric):
         for start in range(0, len(crops), self.batch_size):
             end = start + self.batch_size
             embeddings = self.recognition.get_feat(crops[start:end])
+            reference_embeddings = np.asarray(references[start:end])
+            if embeddings.shape != reference_embeddings.shape:
+                raise ValueError("ArcFace returned an unexpected embedding shape")
             embeddings /= np.maximum(np.linalg.norm(embeddings, axis=1, keepdims=True), 1e-12)
-            scores = (embeddings * np.asarray(references[start:end])).sum(1)
+            scores = (embeddings * reference_embeddings).sum(1)
             if not np.isfinite(scores).all():
                 raise FloatingPointError("Nonfinite ArcFace embeddings")
             values[indices[start:end]] = np.clip(scores, -1, 1)
