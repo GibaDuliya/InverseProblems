@@ -14,7 +14,7 @@ metrics:
     det_size: 320
     min_coverage: 0.9
   musiq:
-    batch_size: 1
+    batch_size: 16
   fid: {}
   kid:
     subset_size: 1000

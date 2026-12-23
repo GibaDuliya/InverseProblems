@@ -74,7 +74,7 @@ evaluation:
       det_size: 320
       min_coverage: 0.9
     musiq: &id005
-      batch_size: 1
+      batch_size: 16
   input_baseline: true
   test_subset_size: 4096
   visual_samples_path: configs/visual_samples/celeba_val.json
