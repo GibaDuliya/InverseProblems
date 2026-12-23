@@ -2,7 +2,6 @@ seed: 42
 output_dir: runs/soc/jpeg
 control:
   teacher_checkpoint: runs/my_teacher/checkpoints/last.pt
-  teacher_weights: ema
   mode: abm
 sampling:
   clip_output: true
@@ -12,7 +11,9 @@ reward:
 training:
   device: cuda
   beta: 1.0
-  adjoint_solver: euler
+  adjoint_solver: euler  # euler, heun, rk4
+  adjoint_interpolation: linear  # RK4: linear or brownian_bridge
+  ema_decay: 0.999
   lr: 0.00001
   batch_size: 1
   grad_accum_steps: 1
@@ -21,4 +22,5 @@ training:
   validation_interval: 100
   checkpoint_interval: 100
 evaluation:
+  weights: [ema, raw]
   batch_size: 8

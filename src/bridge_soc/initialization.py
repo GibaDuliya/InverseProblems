@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from bridge_restore.bridge import VEBridge
-from bridge_restore.checkpoint import load_checkpoint
+from bridge_restore.checkpoint import checkpoint_weights, load_checkpoint
 from bridge_restore.config import config_from_dict
 from bridge_restore.models import Denoiser, build_model
 
@@ -32,7 +32,7 @@ def teacher_from_state(state, weights_kind, device="cpu"):
         teacher_config.data.image_size,
     )
 
-    if weights_kind == "ema":
+    if (weights_kind or checkpoint_weights(state)) == "ema":
         weights = state["ema"]["parameters"]
     else:
         weights = state["model"]

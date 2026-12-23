@@ -136,13 +136,13 @@ def make_soc_trainer(tiny_config, loaders, tmp_path, rng_device):
     provenance = {"split_checksum": "split", "teacher": {}, "bridge": asdict(tiny_config.bridge),
                   "corruption": {}}
     sampler = SOCSampler(bridge, num_steps=2)
-    def make(name, interval=1, size=2, solver="euler"):
+    def make(name, interval=1, size=2, solver="euler", weights="ema", interpolation="linear"):
         output = tmp_path / name
         output.mkdir(exist_ok=True)
         cfg = replace(config, output_dir=str(output),
                       training=replace(config.training, validation_interval=interval, max_steps=4,
-                                       adjoint_solver=solver),
-                      evaluation={**config.evaluation, "subset_size": size})
+                                       adjoint_solver=solver, adjoint_interpolation=interpolation),
+                      evaluation={**config.evaluation, "subset_size": size, "weights": weights})
         seed_everything(cfg.seed)
         return SOCTrainer(teacher, deepcopy(teacher).requires_grad_(True), sampler, reward, data, cfg, provenance)
 
@@ -155,7 +155,7 @@ def test_soc_validation_preserves_rng_and_pairs_noise(make_soc_trainer):
     trainer.validate()
     assert_rng_equal(before)
 
-    student_report = trainer._report(trainer.evaluator, "val", 0)
+    student_report = trainer._report(trainer.evaluator, "val", 0, "ema")
     torch.rand(12)
     independent = build_evaluator(trainer.data, trainer.sampler, trainer.config, "val")
     teacher_report = evaluate_model(independent, trainer.teacher, trainer.reward, trainer.config,
@@ -168,7 +168,8 @@ def test_soc_validation_preserves_rng_and_pairs_noise(make_soc_trainer):
 @pytest.mark.parametrize("solver", ["euler", "heun"])
 def test_soc_training_independent_of_validation(make_soc_trainer, rng_device, solver):
     def run(name, interval, size):
-        trainer = make_soc_trainer(name, interval, size, solver=solver)
+        trainer = make_soc_trainer(name, interval, size, solver=solver,
+                                   weights=["ema", "raw"] if name == "frequent" else "ema")
         get_state = torch.cuda.get_rng_state if rng_device == "cuda" else torch.get_rng_state
         before = get_state()
         trainer.fit(final_test=False)
@@ -224,7 +225,8 @@ def test_resume_after_final_test(tiny_config, loaders, tmp_path, mode, split, mo
         if resume:
             trainer.resume(trainer.last_path)
         trainer.fit()
-        assert (trainer.output_dir / "test/psnr/summary.json").exists()
+        for weights in ("ema", "raw"):
+            assert (trainer.output_dir / "test" / weights / "psnr/summary.json").exists()
         return load_checkpoint(trainer.last_path)
 
     full = run("full", 12)
@@ -236,18 +238,22 @@ def test_resume_after_final_test(tiny_config, loaders, tmp_path, mode, split, mo
     assert_same_training_state(full, resumed, "model", "ema", "scaler", "consecutive_overflows")
 
 
-@pytest.mark.parametrize("solver", ["euler", "heun"])
-def test_soc_resume_after_final_test(make_soc_trainer, solver):
+@pytest.mark.parametrize("solver,interpolation", [
+    ("euler", "linear"), ("heun", "linear"), ("rk4", "linear"), ("rk4", "brownian_bridge"),
+])
+def test_soc_resume_after_final_test(make_soc_trainer, solver, interpolation):
     from bridge_restore.checkpoint import load_checkpoint, save_checkpoint
 
     def run(name, steps, resume=False):
-        trainer = make_soc_trainer(name, interval=4, solver=solver)
+        trainer = make_soc_trainer(name, interval=4, solver=solver, weights=["ema", "raw"],
+                                   interpolation=interpolation)
         trainer.config = replace(trainer.config, training=replace(
             trainer.config.training, max_steps=steps, grad_accum_steps=2))
         if resume:
             trainer.resume(trainer.last_path)
         trainer.fit()
-        assert (trainer.output / "test/reward/summary.json").exists()
+        for weights in ("ema", "raw"):
+            assert (trainer.output / "test" / weights / "reward/summary.json").exists()
         return load_checkpoint(trainer.last_path)
 
     full = run("full", 12)
@@ -262,7 +268,87 @@ def test_soc_resume_after_final_test(make_soc_trainer, solver):
     if solver == "euler":
         # Older checkpoints predate the solver option and used Euler.
         partial["config"]["training"].pop("adjoint_solver")
+        partial["config"]["training"].pop("adjoint_interpolation")
         save_checkpoint(trainer.last_path, partial)
     resumed = run("split", 12, resume=True)
     assert full["train_ids"] == resumed["train_ids"]
-    assert_same_training_state(full, resumed, "student")
+    assert_same_training_state(full, resumed, "student", "ema")
+    if interpolation == "brownian_bridge":
+        assert torch.equal(full["interpolation_rng"], resumed["interpolation_rng"])
+
+
+@pytest.mark.parametrize("weights", ["ema", "raw"])
+def test_soc_validation_and_test_use_selected_weights(make_soc_trainer, weights):
+    import json
+    from bridge_restore.checkpoint import load_checkpoint
+
+    trainer = make_soc_trainer(weights, weights=weights)
+    initial = deepcopy(trainer.student.state_dict())
+    trainer.train_step([next(iter(trainer.data.train_loader))])
+    trainer.validate()
+    state = load_checkpoint(trainer.best_path(weights))
+    for key, value in initial.items():
+        if value.is_floating_point():
+            expected = value.cpu().lerp(state["student"][key], 1 - trainer.ema.decay)
+            torch.testing.assert_close(state["ema"]["parameters"][key], expected)
+    selected = state["ema"]["parameters"] if weights == "ema" else state["student"]
+    assert any(not torch.equal(value, state["student"][key])
+               for key, value in state["ema"]["parameters"].items())
+    torch.testing.assert_close(trainer.evaluation_model.state_dict(), selected, check_device=False)
+    trainer.train_step([next(iter(trainer.data.train_loader))])
+    latest = deepcopy(trainer.student.state_dict())
+    trainer.test_best()
+    for folder in ("validation/step_00000001", "test/reward"):
+        protocol = json.loads((trainer.output / folder / "protocol.json").read_text())
+        assert protocol["weights"] == protocol["config"]["weights"] == weights
+    torch.testing.assert_close(trainer.evaluation_model.state_dict(), selected, check_device=False)
+    torch.testing.assert_close(trainer.student.state_dict(), latest, rtol=0, atol=0)
+
+
+def test_soc_resume_pre_ema_checkpoint(make_soc_trainer):
+    from bridge_restore.checkpoint import load_checkpoint, save_checkpoint
+
+    original = make_soc_trainer("legacy", weights="raw")
+    original.train_step([next(iter(original.data.train_loader))])
+    original.validate()
+    state = load_checkpoint(original.last_path)
+    del state["ema"]
+    del state["config"]["training"]["ema_decay"]
+    del state["config"]["evaluation"]["weights"]
+    save_checkpoint(original.last_path, state)
+    resumed = make_soc_trainer("legacy")
+    resumed.resume(original.last_path)
+    assert resumed.migrate_validation and resumed.best is None
+    torch.testing.assert_close(resumed.ema.averaged_parameters, resumed.student.state_dict())
+
+
+def test_soc_dual_winners(make_soc_trainer, monkeypatch):
+    import json
+    from bridge_restore.checkpoint import load_checkpoint
+
+    trainer = make_soc_trainer("dual", weights=["ema", "raw"])
+    original = trainer._report
+
+    def controlled(evaluator, split, step, weights):
+        report = original(evaluator, split, step, weights)
+        if split == "val":
+            report.summary["restoration"]["reward"]["mean"] = -step if weights == "ema" else step
+        else:
+            state = load_checkpoint(trainer.best_path(weights))
+            expected = state["ema"]["parameters"] if weights == "ema" else state["student"]
+            torch.testing.assert_close(trainer.evaluation_model.state_dict(), expected,
+                                       check_device=False, rtol=0, atol=0)
+        return report
+
+    monkeypatch.setattr(trainer, "_report", controlled)
+    trainer.fit()
+    last = load_checkpoint(trainer.last_path)
+    for weights, step in (("ema", 1), ("raw", 4)):
+        state = load_checkpoint(trainer.best_path(weights))
+        assert state["step"] == step
+        assert state["selected_weights"] == weights
+        record = last["best_by_criterion"][weights]["reward"]
+        assert record["report"] == f"validation/step_{step:08d}/{weights}"
+        protocol = json.loads((trainer.output / "test" / weights / "reward/protocol.json").read_text())
+        assert protocol["step"] == step
+        assert protocol["weights"] == protocol["config"]["weights"] == weights

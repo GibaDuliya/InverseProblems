@@ -112,3 +112,39 @@ def test_adjoint_convergence(solver, minimum_ratio):
         expected = (rollout.grid[-2].double() / rollout.grid[0].double()).pow(1.2)
         errors.append(abs(actual.item() - expected.item()))
     assert errors[0] / errors[1] > minimum_ratio
+
+
+@pytest.mark.parametrize("interpolation", ["linear", "brownian_bridge"])
+def test_rk4_midpoint_and_active_targets(interpolation):
+    class QuadraticTeacher(torch.nn.Module):
+        def forward(self, x, t, observation):
+            return x.square()
+
+    bridge = VEBridge(sigma_min=.5)
+    sampler = SOCSampler(bridge, num_steps=1)
+    model = QuadraticTeacher()
+    observation = torch.tensor([.1, .2, .3]).reshape(3, 1, 1, 1)
+    rollout = sampler.rollout(model, observation, torch.tensor([1, 0, 0]),
+                              torch.Generator().manual_seed(7), save_left_states=True)
+    terminal = torch.ones_like(observation)
+    generator = torch.Generator().manual_seed(12)
+    before = torch.get_rng_state()
+    actual = _propagate_adjoint(model, bridge, observation, rollout, terminal, "rk4",
+                                interpolation, generator)
+    assert torch.equal(before, torch.get_rng_state())
+    left, right = rollout.left_states[0], rollout.right_states[0]
+    t0, t1 = rollout.grid[:2]
+    h = t1 - t0
+    mid = (left + right) / 2
+    reference = torch.Generator().manual_seed(12)
+    if interpolation == "brownian_bridge":
+        mid += (t0 * (-h) / 2).sqrt() * torch.randn(mid.shape, generator=reference)
+    assert torch.equal(reference.get_state(), generator.get_state())
+    jac_mid = 2 * (1 - 2 * mid) / ((t0 + t1) / 2)
+    k1 = 2 * (1 - 2 * right) / t1
+    k2 = jac_mid * (1 + h * k1 / 2)
+    k3 = jac_mid * (1 + h * k2 / 2)
+    k4 = 2 * (1 - 2 * left) / t0 * (1 + h * k3)
+    expected = 1 + h * (k1 + 2 * k2 + 2 * k3 + k4) / 6
+    torch.testing.assert_close(actual[1:], expected)
+    torch.testing.assert_close(actual[:1], terminal[:1])

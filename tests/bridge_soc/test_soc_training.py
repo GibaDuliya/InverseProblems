@@ -49,7 +49,7 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     cfg = {"control": {"teacher_checkpoint": str(teacher_path), "mode": "abm"},
            "reward": {"name": "jpeg_consistency", "input": reward_input},
            "sampling": {"clip_output": clip_output},
-           "evaluation": {"subset_size": 2, "test_subset_size": None, "batch_size": 2,
+           "evaluation": {"weights": "ema", "subset_size": 2, "test_subset_size": None, "batch_size": 2,
                           "visual_samples_path": str(tmp_path / "val.json"),
                           "test_visual_samples_path": str(tmp_path / "test.json")},
            "training": {"device": rng_device, "batch_size": 2, "grad_accum_steps": 2, "beta": 1000., "max_steps": 1,
@@ -68,8 +68,8 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
 
     report = SOCTrainer._report
 
-    def controlled_report(self, evaluator, split, step):
-        result = report(self, evaluator, split, step)
+    def controlled_report(self, evaluator, split, step, weights):
+        result = report(self, evaluator, split, step, weights)
         if split == "val":
             result.summary["restoration"]["reward"]["mean"] = {1: -1., 2: -1., 3: -2.}[step]
         return result
@@ -181,11 +181,11 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
     cfg["sampling"]["num_steps"] = 1
     cfg["evaluation"]["num_steps"] = 2
 
-    def shared_report(self, evaluator, split, step):
+    def shared_report(self, evaluator, split, step, weights):
         assert self.sampler.num_steps == 1
         assert evaluator.sampler.num_steps == 2
         assert evaluator.seed == 21
-        result = controlled_report(self, evaluator, split, step)
+        result = controlled_report(self, evaluator, split, step, weights)
         assert result.protocol["reward"]["input"] == "clipped"
         assert "reward_gain" not in result.summary
         assert all("teacher/reward" not in row for row in result.per_image)

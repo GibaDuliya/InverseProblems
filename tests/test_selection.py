@@ -94,8 +94,10 @@ def test_identical_test_checkpoints_reuse_generation(tiny_config, loaders, monke
     trainer=Trainer(build_model(tiny_config.model,bridge,8),bridge,*loaders[:2],tiny_config,'split',{},
                     SimpleNamespace(corruption=None,test_loader=loaders[2]))
     trainer.fit()
-    assert calls==['val','test']
-    assert (trainer.output_dir/'test/a/summary.json').read_text()==(trainer.output_dir/'test/b/summary.json').read_text()
+    assert calls == ["val", "val", "test", "test"]
+    for weights in ("ema", "raw"):
+        root = trainer.output_dir / "test" / weights
+        assert (root / "a/summary.json").read_text() == (root / "b/summary.json").read_text()
 
 
 def test_early_stopping_waits_for_every_criterion(tiny_config, loaders, monkeypatch):
@@ -118,7 +120,7 @@ def test_early_stopping_waits_for_every_criterion(tiny_config, loaders, monkeypa
     tiny_config.training.max_epochs = 10
     tiny_config.training.early_stopping_patience = 1
     tiny_config.evaluation = EvaluationConfig(
-        enabled=True, unit="epoch", interval=1, metrics={"psnr": {}, "mae": {}},
+        enabled=True, weights="ema", unit="epoch", interval=1, metrics={"psnr": {}, "mae": {}},
         criteria={"p": {"metric": "psnr", "mode": "max", "test": True},
                   "m": {"metric": "mae", "mode": "min", "test": False}},
     )
@@ -146,3 +148,50 @@ def test_early_stopping_waits_for_every_criterion(tiny_config, loaders, monkeypa
 def test_epoch_config():
     config_from_dict({'training':{'max_epochs':2,'max_steps':None}})
     with pytest.raises(ValueError): config_from_dict({'training':{'max_epochs':None,'max_steps':None}})
+
+
+@pytest.mark.parametrize("weights", [[], ["ema", "ema"], ["raw", "bad"], None, "both"])
+def test_invalid_weight_variants(weights):
+    with pytest.raises(ValueError, match="evaluation.weights"):
+        EvaluationConfig(weights=weights)
+
+
+def test_dual_winners_and_early_stopping(tiny_config, loaders, monkeypatch):
+    from bridge_soc.initialization import load_teacher
+    from bridge_soc.config import ControlConfig
+
+    tiny_config.training.max_steps = None
+    tiny_config.training.max_epochs = 5
+    tiny_config.training.early_stopping_patience = 0
+    tiny_config.evaluation = EvaluationConfig(enabled=True, unit="epoch", interval=1,
+                                              subset_size=2, final_test=True)
+    bridge = VEBridge(**asdict(tiny_config.bridge))
+    trainer = Trainer(build_model(tiny_config.model, bridge, 8), bridge, *loaders[:2],
+                      tiny_config, "split", {}, SimpleNamespace(corruption=None, test_loader=loaders[2]))
+    evaluate = trainer.evaluator.evaluate
+    scores = iter([10, 8, 9, 9, 8, 8])
+
+    def controlled(model):
+        report = evaluate(model)
+        report.summary["restoration"]["psnr"]["mean"] = next(scores)
+        return report
+
+    monkeypatch.setattr(trainer.evaluator, "evaluate", controlled)
+    trainer.fit()
+    assert trainer.completed_epochs == 3
+    last = load_checkpoint(trainer.last_path)
+    assert "selected_weights" not in last
+    for weights, epoch in (("ema", 1), ("raw", 2)):
+        best = trainer.output_dir / "best" / weights / "psnr"
+        link = json.loads((best / "validation.json").read_text())
+        assert link == last["best_by_criterion"][weights]["psnr"]
+        assert link["report"] == f"validation/epoch_{epoch:04d}/{weights}"
+        path = best / "checkpoint.pt"
+        state = load_checkpoint(path)
+        assert state["selected_weights"] == weights
+        teacher = load_teacher(ControlConfig(str(path)))
+        expected = state["ema"]["parameters"] if weights == "ema" else state["model"]
+        torch.testing.assert_close(teacher.state_dict(), expected, rtol=0, atol=0)
+        protocol = json.loads((trainer.output_dir / "test" / weights / "psnr/protocol.json").read_text())
+        assert protocol["epoch"] == epoch
+        assert protocol["weights"] == protocol["config"]["weights"] == weights

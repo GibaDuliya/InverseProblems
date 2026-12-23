@@ -21,7 +21,9 @@ def validate_criteria(criteria, metrics):
 
 
 class BestSelection:
-    def __init__(self, criteria):
+    def __init__(self, criteria, weights=None, *, separate=False):
+        self.weights = weights
+        self.subdir = Path(weights) if separate else Path()
         self.criteria = criteria
         self.best = {}
 
@@ -49,11 +51,13 @@ class BestSelection:
 
     def publish(self, output, state, *, resume=False):
         """Publish winners after last.pt, repairing interrupted writes on resume."""
+        if self.weights is not None:
+            state = {**state, "selected_weights": self.weights}
         for name, winner in self.best.items():
             current = winner["step"] == state["step"]
             if not current and not resume:
                 continue
-            directory = output / "best" / name
+            directory = output / "best" / self.subdir / name
             checkpoint = directory / "checkpoint.pt"
             if resume:
                 if "report" not in winner:
@@ -74,3 +78,30 @@ class BestSelection:
                 temporary = Path(staging) / link.name
                 temporary.write_text(json.dumps(winner, indent=2, allow_nan=False), encoding="utf-8")
                 temporary.replace(link)
+
+
+class WeightSelection:
+    """Keep the original paths and checkpoint schema for single-weight runs."""
+
+    def __init__(self, criteria, weights):
+        self.criteria = criteria
+        self.variants = {w: BestSelection(criteria, w, separate=len(weights) > 1) for w in weights}
+
+    def pack(self, records):
+        return next(iter(records.values())) if len(self.variants) == 1 else records
+
+    @property
+    def best(self):
+        return self.pack({w: selection.best for w, selection in self.variants.items()})
+
+    def should_stop(self, completed_epochs, patience):
+        return all(s.should_stop(completed_epochs, patience) for s in self.variants.values())
+
+    def publish(self, output, state):
+        for selection in self.variants.values():
+            selection.publish(output, state)
+
+    def restore(self, output, state, records):
+        for weights, selection in self.variants.items():
+            selection.best = records if len(self.variants) == 1 else records.get(weights, {})
+            selection.publish(output, state, resume=True)

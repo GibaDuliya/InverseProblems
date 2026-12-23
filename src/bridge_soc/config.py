@@ -6,17 +6,19 @@ from typing import Optional, Union
 
 import yaml
 
+from bridge_restore.evaluation.config import normalize_weights
+
 
 @dataclass(frozen=True)
 class ControlConfig:
     teacher_checkpoint: str
-    teacher_weights: str = "ema"
+    teacher_weights: Optional[str] = None
     mode: Optional[str] = None
 
     def __post_init__(self):
         if not isinstance(self.teacher_checkpoint, str) or not self.teacher_checkpoint.strip():
             raise ValueError("teacher_checkpoint must be a nonempty path")
-        if self.teacher_weights not in ("ema", "raw"):
+        if self.teacher_weights not in (None, "ema", "raw"):
             raise ValueError("teacher_weights must be ema or raw")
         if self.mode not in (None, "bm", "abm"):
             raise ValueError("mode must be bm, abm, or null")
@@ -59,6 +61,15 @@ class RewardConfig:
             raise ValueError("reward.input must be raw or clipped")
 
 
+def validate_adjoint(solver, interpolation):
+    if solver not in ("euler", "heun", "rk4"):
+        raise ValueError("training.adjoint_solver must be euler, heun or rk4")
+    if interpolation not in ("linear", "brownian_bridge"):
+        raise ValueError("training.adjoint_interpolation must be linear or brownian_bridge")
+    if solver != "rk4" and interpolation != "linear":
+        raise ValueError("brownian_bridge interpolation requires training.adjoint_solver: rk4")
+
+
 @dataclass(frozen=True)
 class SOCTrainingConfig:
     beta: float
@@ -71,14 +82,17 @@ class SOCTrainingConfig:
     validation_interval: int = 100
     checkpoint_interval: Optional[int] = None
     adjoint_solver: str = "euler"
+    ema_decay: float = 0.999
+    adjoint_interpolation: str = "linear"
 
     def __post_init__(self):
         _positive_real(self.beta, "training.beta")
         _positive_real(self.lr, "training.lr")
+        if type(self.ema_decay) not in (int, float) or not 0 <= self.ema_decay < 1:
+            raise ValueError("training.ema_decay must be in [0, 1)")
         if self.device not in ("cpu", "cuda"):
             raise ValueError("training.device must be cpu or cuda")
-        if self.adjoint_solver not in ("euler", "heun"):
-            raise ValueError("training.adjoint_solver must be euler or heun")
+        validate_adjoint(self.adjoint_solver, self.adjoint_interpolation)
         if self.max_steps is not None:
             _positive_int(self.max_steps, "training.max_steps")
         if self.checkpoint_interval is not None:
@@ -93,7 +107,7 @@ EVALUATION_FIELDS = {
 }
 
 
-SOC_EVALUATION_FIELDS = {"seed", "reward_input", "criteria", "num_steps"}
+SOC_EVALUATION_FIELDS = {"seed", "reward_input", "criteria", "num_steps", "weights"}
 
 
 @dataclass(frozen=True)
@@ -111,6 +125,8 @@ class SOCConfig:
             raise ValueError("Unknown or invalid SOC evaluation override")
         if "num_steps" in self.evaluation:
             _positive_int(self.evaluation["num_steps"], "evaluation.num_steps")
+        weights = normalize_weights(self.evaluation.get("weights", ["ema", "raw"]))
+        object.__setattr__(self, "evaluation", {**self.evaluation, "weights": weights})
         if type(self.seed) is not int or not 0 <= self.seed < 2**32 - 2:
             raise ValueError("seed must be a nonnegative 32-bit seed")
         if not isinstance(self.output_dir, str) or not self.output_dir.strip():

@@ -1,10 +1,21 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Union
+
+
+def normalize_weights(weights):
+    if isinstance(weights, str):
+        weights = [weights]
+    if (not isinstance(weights, list) or not weights
+            or any(w not in ("ema", "raw") for w in weights)
+            or len(set(weights)) != len(weights)):
+        raise ValueError("evaluation.weights must specify ema, raw or both without duplicates")
+    return list(weights)
+
 
 @dataclass
 class EvaluationConfig:
     enabled: bool = False
-    weights: str = "ema"
+    weights: Union[str, list] = field(default_factory=lambda: ["ema", "raw"])
     unit: str = "step"
     interval: int = 500
     subset_size: Optional[int] = 512
@@ -25,7 +36,8 @@ class EvaluationConfig:
     def __post_init__(self):
         if self.seed is not None and (type(self.seed) is not int or not 0 <= self.seed < 2**32):
             raise ValueError("evaluation.seed must be a nonnegative 32-bit integer")
-        if self.weights not in ("raw", "ema") or self.unit not in ("step", "epoch"): raise ValueError("Invalid evaluation weights/unit")
+        self.weights = normalize_weights(self.weights)
+        if self.unit not in ("step", "epoch"): raise ValueError("Invalid evaluation weights/unit")
         if self.interval < 1 or self.batch_size < 1: raise ValueError("Invalid evaluation interval/batch size")
         if any(x is not None and x < 1 for x in (self.subset_size, self.test_subset_size)): raise ValueError("Invalid subset size")
         if not self.criteria and (self.selection_metric not in self.metrics or self.selection_mode not in ("min", "max")):

@@ -145,8 +145,8 @@ def test_evaluation_timing(gpu_case):
             old=copy.deepcopy(state['config'][section])
             if section=='data': current.pop('num_workers'); old.pop('num_workers')
             if current!=old: raise ValueError(f'Checkpoint {section} differs from config')
-        model.load_state_dict(state['ema']['parameters'] if cfg.evaluation.weights=='ema' else state['model'])
-    ec=replace(cfg.evaluation,subset_size=args.samples,batch_size=args.batch_size,
+        model.load_state_dict(state['ema']['parameters'] if cfg.evaluation.weights[0]=='ema' else state['model'])
+    ec=replace(cfg.evaluation,weights=cfg.evaluation.weights[0],subset_size=args.samples,batch_size=args.batch_size,
         visual_samples_path=cfg.evaluation.test_visual_samples_path,metrics=metric_config,
         criteria={},selection_metric=next(iter(metric_config)))
     sampler=SDESampler(bridge,**asdict(cfg.sampling))
@@ -182,7 +182,7 @@ def test_training_cycle(gpu_case):
     cfg.training.grad_accum_steps=2
     cfg.training.log_interval=1
     cfg.sampling.num_steps=4
-    cfg.evaluation=replace(cfg.evaluation,unit='epoch',interval=1,subset_size=16,
+    cfg.evaluation=replace(cfg.evaluation,weights='ema',unit='epoch',interval=1,subset_size=16,
         batch_size=args.batch_size,test_subset_size=32,
         metrics={'psnr':{},'ssim':{}},test_metrics={'psnr':{},'ssim':{}},
         criteria={'psnr':{'metric':'psnr','mode':'max','test':True},

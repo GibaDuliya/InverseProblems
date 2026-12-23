@@ -59,7 +59,7 @@ sampling:
   clip_output: true
 evaluation:
   enabled: true
-  weights: ema
+  weights: [ema, raw]
   unit: epoch
   interval: 1
   subset_size: 512

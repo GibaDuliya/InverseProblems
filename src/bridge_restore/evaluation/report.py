@@ -16,6 +16,10 @@ class EvaluationReport:
     protocol: dict
     visual_examples: dict = field(default_factory=dict)
 
+    def set_weights(self, weights):
+        self.protocol["weights"] = weights
+        self.protocol.setdefault("config", {})["weights"] = weights
+
     def save(self, directory, *, references=None):
         from .visualization import save_visual_examples
         path = Path(directory)

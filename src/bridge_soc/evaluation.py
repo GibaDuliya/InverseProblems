@@ -47,7 +47,8 @@ def resolve_evaluation(base, config):
 def split_config(config, split):
     # EvaluationConfig validates a baseline criterion. SOC selection is handled by the trainer.
     profile = EvaluationConfig(**{key: value for key, value in config.evaluation.items()
-                                  if key in EVALUATION_FIELDS}, enabled=True, weights="raw",
+                                  if key in EVALUATION_FIELDS}, enabled=True,
+                               weights=config.evaluation["weights"],
                                interval=config.training.validation_interval,
                                selection_metric=next(iter(config.evaluation["metrics"])))
     if split == "val":
@@ -114,9 +115,9 @@ def evaluate_model(evaluator, model, reward, config, provenance, *, weights):
     extra_metrics = partial(compute_reward_metrics, reward=reward, config=config)
     report = evaluator.evaluate(model, extra_metrics=extra_metrics)
     mode = config.evaluation.get("reward_input", config.reward.input)
-    report.protocol["config"]["weights"] = weights
+    report.set_weights(weights)
     report.protocol.update(
-        split=evaluator.split, weights=weights, nfe=report.summary["nfe"],
+        split=evaluator.split, nfe=report.summary["nfe"],
         reward={"name": config.reward.name, "input": mode},
         teacher=provenance["teacher"], bridge=provenance["bridge"],
         split_checksum=provenance["split_checksum"], corruption=provenance["corruption"],

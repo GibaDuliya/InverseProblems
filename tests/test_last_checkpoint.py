@@ -44,7 +44,7 @@ def test_last_schedule(tiny_config, loaders, monkeypatch, enabled, interval):
 
 
 def test_recover_stale_best_and_log(tiny_config, loaders, monkeypatch):
-    tiny_config.evaluation = EvaluationConfig(enabled=True, interval=1, subset_size=1)
+    tiny_config.evaluation = EvaluationConfig(enabled=True, weights="ema", interval=1, subset_size=1)
     trainer = make_trainer(tiny_config, loaders)
     from bridge_restore.evaluation import selection
     evaluate = trainer.evaluator.evaluate
@@ -72,6 +72,10 @@ def test_recover_stale_best_and_log(tiny_config, loaders, monkeypatch):
     with log.open("a") as out:
         out.write('{"step": 3}\n{"step":')
     monkeypatch.setattr(selection, "save_checkpoint", save)
+    # Simulate the scalar weight option persisted by older runs.
+    state = load_checkpoint(trainer.last_path)
+    state["config"]["evaluation"]["weights"] = "ema"
+    save(trainer.last_path, state)
     resumed = make_trainer(tiny_config, loaders)
     resumed.resume(trainer.last_path)
     resumed.fit()

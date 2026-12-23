@@ -51,3 +51,13 @@ def load_checkpoint(path, map_location="cpu"):
     if state.get("format_version") != 1:
         raise ValueError("Unsupported checkpoint format")
     return state
+
+
+def checkpoint_weights(state):
+    """Infer a single variant for inference, including pre-EMA SOC checkpoints."""
+    if "selected_weights" in state:
+        return state["selected_weights"]
+    if "ema" not in state:
+        return "raw"
+    weights = state.get("config", {}).get("evaluation", {}).get("weights", "ema")
+    return weights if isinstance(weights, str) else weights[0]

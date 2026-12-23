@@ -242,16 +242,25 @@ completed data passes. Accumulation never crosses an epoch boundary. A final
 validation runs if the last model version has not yet been evaluated.
 
 `subset_size: null` uses the entire split; otherwise a fixed subset is selected
-with `subset_seed`. `weights: ema` uses a persistent separate inference model;
-`raw` evaluates the training model without gradients. Generation consumes the
-normal global RNG, so changing validation frequency can change training.
-`final_test: true` evaluates `checkpoints/best.pt` after training. Resume restores
-the best score and evaluation position; keep the run directory including best.pt.
+with `subset_seed`. Both trainers default to `evaluation.weights: [ema, raw]`.
+They reuse one inference model and evaluate each variant on the same images
+with the same sampling noise. Evaluation restores the training RNG on exit.
+Each criterion tracks its own winner for each variant. Bridge Restore tests
+criteria with `test: true` and waits for all variants and criteria before
+early stopping. SOC tests the reward winner for each variant.
+
+Use `weights: ema` or `weights: [ema]` for EMA alone. The same forms work for
+`raw`. For resume, keep the same variants, their order, and the original run
+directory with `checkpoints/last.pt`, validation reports and best checkpoints.
+A best checkpoint records its selected weights. Sampling and SOC teacher
+initialization use that choice unless explicitly overridden. For `last.pt`
+they use the first configured variant. Standalone evaluation accepts one or
+both variants and uses the checkpoint choice if the setting is omitted.
 
 Standalone evaluation:
 
 ```bash
-python -m bridge_restore.evaluate --checkpoint runs/celeba_abm/checkpoints/best.pt \
+python -m bridge_restore.evaluate --checkpoint runs/celeba_abm/best/ema/lpips/checkpoint.pt \
   --config configs/evaluation/full.yaml --split test --device cuda --output results/test
 ```
 
@@ -292,6 +301,9 @@ original IDs and their order. Export uses existing reconstructions and leaves
 metric tensors unchanged. Standalone SOC teacher evaluation also saves paired
 inputs under `references/<split>/gt/` and `references/<split>/jpeg/`.
 
-Each `best/<criterion>/` contains `checkpoint.pt` and `validation.json`.
+Dual evaluation writes `validation/<epoch-or-step>/<weights>/`,
+`best/<weights>/<criterion>/` and `test/<weights>/<criterion>/`.
+Single-variant runs keep their original paths without the `<weights>/` level.
+Each best directory contains `checkpoint.pt` and `validation.json`.
 Resolve the JSON field `report` relative to the experiment root to read the
 original validation report. Keep the validation directory when moving a run.

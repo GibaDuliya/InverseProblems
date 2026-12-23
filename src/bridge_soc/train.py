@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from bridge_restore.checkpoint import load_checkpoint
+from bridge_restore.checkpoint import checkpoint_weights, load_checkpoint
 from bridge_restore.rng import seed_everything
 from bridge_restore.config import config_from_dict
 from bridge_restore.data.splits import save_manifest
@@ -51,6 +51,9 @@ def prepare(config):
     print(f"train_images={len(data.train_loader.dataset)} steps_per_pass={steps_per_pass} "
           f"max_steps={budget} partial_pass={budget < steps_per_pass}", flush=True)
 
+    if config.control.teacher_weights is None:
+        control = replace(config.control, teacher_weights=checkpoint_weights(state))
+        config = replace(config, control=control)
     reference = {"sha256": _file_digest(config.control.teacher_checkpoint),
                  "weights": config.control.teacher_weights}
     teacher = teacher_from_state(state, config.control.teacher_weights, config.training.device)

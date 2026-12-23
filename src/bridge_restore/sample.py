@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 import torch
 from .config import config_from_dict
-from .checkpoint import load_checkpoint
+from .checkpoint import checkpoint_weights, load_checkpoint
 from .data import build_data
 from .bridge import VEBridge
 from .models import build_model
@@ -20,7 +20,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--split", choices=("val", "test"), default="val")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
-    parser.add_argument("--weights", choices=("ema", "raw"), default="ema")
+    parser.add_argument("--weights", choices=("ema", "raw"))
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--steps", type=int)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -29,6 +29,7 @@ def main():
     if args.batch_size < 1 or (args.limit is not None and args.limit < 1):
         raise ValueError("batch-size and limit must be positive")
     state = load_checkpoint(args.checkpoint)
+    args.weights = args.weights or checkpoint_weights(state)
     config = config_from_dict(state["config"])
     output = Path(args.output)
     if output.exists() and any(output.iterdir()):

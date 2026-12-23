@@ -7,7 +7,7 @@ import time
 import copy
 import math
 from tqdm.auto import tqdm
-from .evaluation.selection import BestSelection
+from .evaluation.selection import WeightSelection
 from dataclasses import replace
 from .evaluation import RestorationEvaluator
 from .sampling import SDESampler
@@ -77,7 +77,7 @@ class Trainer:
         self.output_dir = Path(config.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.best_value = None
-        self.selection = BestSelection(config.evaluation.resolved_criteria())
+        self.selection = WeightSelection(config.evaluation.resolved_criteria(), config.evaluation.weights)
         self.last_validation_step = -1
         self.consecutive_overflows = 0
         self._last_saved = False
@@ -88,7 +88,7 @@ class Trainer:
         self.data_bundle = data_bundle
         if config.evaluation.enabled:
             if data_bundle is None: raise ValueError("Evaluation requires DataBundle")
-            self.evaluation_model = copy.deepcopy(self.model).eval().requires_grad_(False) if config.evaluation.weights == "ema" else self.model
+            self.evaluation_model = copy.deepcopy(self.model).eval().requires_grad_(False)
             self.evaluator = RestorationEvaluator(val_loader.dataset, data_bundle.corruption,
                 SDESampler(bridge, **asdict(config.sampling)), config.evaluation, self.device, seed=self.validation_seed)
 
@@ -226,8 +226,9 @@ class Trainer:
                             if stopped_early:
                                 self._log({"early_stopping": True, "completed_epochs": self.completed_epochs,
                                            "patience": cfg.early_stopping_patience,
-                                           "best_epochs": {name: record["epoch"]
-                                                           for name, record in self.selection.best.items()}})
+                                           "best_epochs": self.selection.pack({
+                                               w: {k: v["epoch"] for k, v in sel.best.items()}
+                                               for w, sel in self.selection.variants.items()})})
                     elif metrics["updated"] and self.step % cfg.validation_interval == 0:
                         self._log(self.validate())
                         self.last_validation_step = self.step
@@ -245,24 +246,28 @@ class Trainer:
             self.test_best()
 
     def evaluate_restoration(self):
-        ec = self.config.evaluation
-        if ec.weights == "ema": self.ema.copy_to(self.evaluation_model)
-        report = self.evaluator.evaluate(self.evaluation_model)
-        report.protocol.update({"step": self.step, "epoch": self.completed_epochs,
-                                "split": "val", "split_checksum": self.split_checksum,
-                                "corruption": self.corruption_description, "experiment": asdict(self.config)})
         directory = (f"epoch_{self.completed_epochs:04d}" if self.data_position["batch"] == len(self.train_loader)
                      else f"step_{self.step:08d}")
-        report_path = Path("validation") / directory
-        report.save(self.output_dir / report_path)
+        summaries = {}
+        for weights, selection in self.selection.variants.items():
+            if weights == "ema":
+                self.ema.copy_to(self.evaluation_model)
+            else:
+                self.evaluation_model.load_state_dict(self.model.state_dict())
+            report = self.evaluator.evaluate(self.evaluation_model)
+            report.set_weights(weights)
+            report.protocol.update(step=self.step, epoch=self.completed_epochs, split="val",
+                                   split_checksum=self.split_checksum, corruption=self.corruption_description,
+                                   experiment=asdict(self.config))
+            report_path = Path("validation") / directory / selection.subdir
+            report.save(self.output_dir / report_path)
+            selection.update(report.summary, self.step, self.completed_epochs, report=report_path.as_posix())
+            summaries[weights] = report.summary
         self.last_validation_step = self.step
-        self._log({"validation": report.summary, "completed_epochs": self.completed_epochs,
+        self._log({"validation": self.selection.pack(summaries), "completed_epochs": self.completed_epochs,
                    "samples_seen": self.samples_seen})
-        improved = self.selection.update(report.summary, self.step, self.completed_epochs,
-                                         report=report_path.as_posix())
         state = self._save_last()
-        if improved:
-            self.selection.publish(self.output_dir, state)
+        self.selection.publish(self.output_dir, state)
 
     def test_best(self):
         ec = self.config.evaluation
@@ -277,22 +282,25 @@ class Trainer:
         evaluator = RestorationEvaluator(self.data_bundle.test_loader.dataset, self.data_bundle.corruption,
             SDESampler(self.bridge, **asdict(self.config.sampling)), test_config, self.device,
             split="test", seed=resolve_evaluation_seed(self.config.seed, ec.seed, "test"))
-        model = self.evaluation_model if ec.weights == "ema" else copy.deepcopy(self.model)
-        tested = {}
-        for name in selected:
-            checkpoint = self.output_dir / "best" / name / "checkpoint.pt"
-            state = load_checkpoint(checkpoint)
-            key = (state["step"], ec.weights)
-            if key in tested:
-                report = tested[key]
-            else:
-                model.load_state_dict(state["ema"]["parameters"] if ec.weights == "ema" else state["model"])
-                report = evaluator.evaluate(model)
-                tested[key] = report
-            report.protocol.update({"checkpoint_step": state["step"], "epoch": state["data_position"]["epoch"] +
-                int(state["data_position"]["batch"] == len(self.train_loader)), "checkpoint": str(checkpoint),
-                "criterion": name, "split": "test", "split_checksum": self.split_checksum})
-            report.save(self.output_dir / "test" / name)
+        for weights, selection in self.selection.variants.items():
+            tested = {}
+            for name in selected:
+                checkpoint = self.output_dir / "best" / selection.subdir / name / "checkpoint.pt"
+                step = selection.best[name]["step"]
+                if step not in tested:
+                    state = load_checkpoint(checkpoint)
+                    if state["step"] != step or state.get("selected_weights", weights) != weights:
+                        raise ValueError(f"Mismatched best checkpoint: {checkpoint}")
+                    self.evaluation_model.load_state_dict(
+                        state["ema"]["parameters"] if weights == "ema" else state["model"])
+                    del state
+                    tested[step] = evaluator.evaluate(self.evaluation_model)
+                report = tested[step]
+                report.set_weights(weights)
+                report.protocol.update(checkpoint_step=step, epoch=selection.best[name]["epoch"],
+                                       checkpoint=str(checkpoint), criterion=name, split="test",
+                                       split_checksum=self.split_checksum)
+                report.save(self.output_dir / "test" / selection.subdir / name)
 
     @property
     def last_path(self):
@@ -322,11 +330,11 @@ class Trainer:
         old, new = state["config"], asdict(self.config)
         if asdict(type(self.config.evaluation)(**old.get("evaluation", new["evaluation"]))) != new["evaluation"]: raise ValueError("Resume evaluation configuration mismatch")
         self.best_value = state.get("best_value")
-        self.selection.best = state.get("best_by_criterion", {})
+        records = state.get("best_by_criterion", {})
         self.last_validation_step = state.get("last_validation_step", -1)
         self.samples_seen = state.get("samples_seen", 0)
         self.consecutive_overflows = state.get("consecutive_overflows", 0)
-        if self.evaluator is not None and not self.selection.best:
+        if self.evaluator is not None and not records:
             self.last_validation_step = -1  # legacy checkpoint: select under the new layout
         # Only operational changes and sampling settings may change on resume.
         for key in ("seed", "model", "bridge", "corruption"):
@@ -346,7 +354,7 @@ class Trainer:
         if (epoch < 0 or not 0 <= offset <= len(self.train_loader)
                 or (offset < len(self.train_loader) and offset % self.config.training.grad_accum_steps)):
             raise ValueError("Resume data position mismatch")
-        self.selection.publish(self.output_dir, state, resume=True)
+        self.selection.restore(self.output_dir, state, records)
         self.model.load_state_dict(state["model"])
         self.optimizer.load_state_dict(state["optimizer"])
         self.ema.load_state_dict(state["ema"])
