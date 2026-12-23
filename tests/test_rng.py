@@ -37,7 +37,7 @@ def test_seed_resolution():
 
 
 @pytest.mark.parametrize("split", ["val", "test"])
-def test_evaluator_isolates_rng_and_replays_noise(loaders, monkeypatch, split):
+def test_evaluator_isolates_rng_and_replays_noise(loaders, monkeypatch, split, rng_device):
     from bridge_restore.evaluation import evaluator as module
 
     build = module.build_metrics
@@ -46,6 +46,7 @@ def test_evaluator_isolates_rng_and_replays_noise(loaders, monkeypatch, split):
         random.random()
         np.random.rand()
         torch.rand(3)
+        torch.rand(3, device=rng_device)
 
     def build_metrics(*args):
         consume_rng()
@@ -56,7 +57,7 @@ def test_evaluator_isolates_rng_and_replays_noise(loaders, monkeypatch, split):
     sampler = SDESampler(VEBridge(), num_steps=2)
     config = EvaluationConfig(subset_size=2, batch_size=1)
     evaluator = RestorationEvaluator(loaders[1].dataset, None, sampler, config,
-                                     "cpu", split, seed=19)
+                                     rng_device, split, seed=19)
     assert_rng_equal(before)
     model = torch.nn.Identity()
     draws = []
@@ -64,7 +65,7 @@ def test_evaluator_isolates_rng_and_replays_noise(loaders, monkeypatch, split):
     def sample(model, observation, generator):
         assert not model.training
         consume_rng()
-        noise = torch.randn(observation.shape, generator=generator)
+        noise = torch.randn(observation.shape, generator=generator, device=observation.device)
         draws.append(noise)
         return SimpleNamespace(reconstruction=noise, nfe=1)
 
@@ -89,7 +90,8 @@ def test_evaluator_isolates_rng_and_replays_noise(loaders, monkeypatch, split):
 
 
 @pytest.mark.parametrize("mode", ["bm", "abm"])
-def test_training_independent_of_validation(mode, tiny_config, loaders, tmp_path):
+def test_training_independent_of_validation(mode, tiny_config, loaders, tmp_path, rng_device):
+    tiny_config.training.device = rng_device
     data = SimpleNamespace(corruption=None, test_loader=loaders[2])
 
     def run(name, enabled, interval, size, steps):
@@ -116,14 +118,14 @@ def test_training_independent_of_validation(mode, tiny_config, loaders, tmp_path
 
 
 @pytest.fixture
-def make_soc_trainer(tiny_config, loaders, tmp_path):
+def make_soc_trainer(tiny_config, loaders, tmp_path, rng_device):
     data = SimpleNamespace(train_loader=loaders[0], val_loader=loaders[1],
                            test_loader=loaders[2], corruption=None)
     bridge = VEBridge(**asdict(tiny_config.bridge))
-    teacher = build_model(tiny_config.model, bridge, 8)
+    teacher = build_model(tiny_config.model, bridge, 8).to(rng_device)
     config = SOCConfig(
         control=ControlConfig("teacher.pt"), reward=RewardConfig("jpeg_consistency", "raw"),
-        training=SOCTrainingConfig(beta=1., device="cpu", batch_size=2),
+        training=SOCTrainingConfig(beta=1., device=rng_device, batch_size=2),
         output_dir=str(tmp_path), evaluation={"seed": 17, "batch_size": 1, "subset_size": 2,
                                              "metrics": {"mse": {}}},
     )
@@ -162,12 +164,13 @@ def test_soc_validation_preserves_rng_and_pairs_noise(make_soc_trainer):
     assert student_report.protocol["evaluation_seed"] == teacher_report.protocol["evaluation_seed"] == 17
 
 
-def test_soc_training_independent_of_validation(make_soc_trainer):
+def test_soc_training_independent_of_validation(make_soc_trainer, rng_device):
     def run(name, interval, size):
         trainer = make_soc_trainer(name, interval, size)
-        before = torch.get_rng_state()
+        get_state = torch.cuda.get_rng_state if rng_device == "cuda" else torch.get_rng_state
+        before = get_state()
         trainer.fit(final_test=False)
-        assert not torch.equal(before, torch.get_rng_state())
+        assert not torch.equal(before, get_state())
         return trainer.student.state_dict(), trainer.optimizer.state_dict(), trainer.train_ids
 
     expected = run("frequent", 1, 2)
@@ -188,7 +191,8 @@ def assert_same_training_state(full, resumed, *keys):
 
 
 @pytest.mark.parametrize("mode,split", [("bm", 5), ("abm", 6)])
-def test_resume_after_final_test(tiny_config, loaders, tmp_path, mode, split, monkeypatch):
+def test_resume_after_final_test(tiny_config, loaders, tmp_path, mode, split, monkeypatch, rng_device):
+    tiny_config.training.device = rng_device
     from bridge_restore.checkpoint import load_checkpoint
     from bridge_restore import training
 

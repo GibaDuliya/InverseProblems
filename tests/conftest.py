@@ -1,3 +1,5 @@
+import os
+
 import torch
 import pytest
 from torch.utils.data import Dataset
@@ -64,5 +66,24 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "gpu: opt-in diagnostics using real data and pretrained metrics")
+    if config.getoption("--run-gpu") and config.getoption("--gpu-device") == "cuda":
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
-
+@pytest.fixture
+def rng_device(request):
+    device = request.config.getoption("--gpu-device") if request.config.getoption("--run-gpu") else "cpu"
+    if device == "cpu":
+        yield device
+        return
+    if not torch.cuda.is_available():
+        pytest.fail("CUDA unavailable in this PyTorch environment")
+    deterministic = torch.are_deterministic_algorithms_enabled()
+    warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    benchmark = torch.backends.cudnn.benchmark
+    try:
+        torch.use_deterministic_algorithms(True)
+        torch.backends.cudnn.benchmark = False
+        yield device
+    finally:
+        torch.use_deterministic_algorithms(deterministic, warn_only=warn_only)
+        torch.backends.cudnn.benchmark = benchmark

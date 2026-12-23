@@ -19,7 +19,7 @@ from bridge_soc.training import SOCTrainer
 
 
 @pytest.mark.parametrize("reward_input,clip_output", [("raw", True), ("clipped", False)])
-def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward_input, clip_output):
+def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward_input, clip_output, rng_device):
     pytest.importorskip("jpeglib")
     images = tmp_path / "images"
     images.mkdir()
@@ -52,7 +52,7 @@ def test_soc_cli_resume_and_inference(tiny_config, tmp_path, monkeypatch, reward
            "evaluation": {"subset_size": 2, "test_subset_size": None, "batch_size": 2,
                           "visual_samples_path": str(tmp_path / "val.json"),
                           "test_visual_samples_path": str(tmp_path / "test.json")},
-           "training": {"device": "cpu", "batch_size": 2, "grad_accum_steps": 2, "beta": 1000., "max_steps": 1,
+           "training": {"device": rng_device, "batch_size": 2, "grad_accum_steps": 2, "beta": 1000., "max_steps": 1,
                         "validation_interval": 1, "checkpoint_interval": 1}}
     config_path = tmp_path / "soc.yaml"
 

@@ -12,7 +12,8 @@ from bridge_restore.data.build import build_loaders
 
 @pytest.mark.parametrize("mode", ["bm", "abm"])
 @pytest.mark.parametrize("initial_steps", [1, 3])
-def test_training_resume_matches_uninterrupted(tiny_config, loaders, tmp_path, mode, initial_steps):
+def test_training_resume_matches_uninterrupted(tiny_config, loaders, tmp_path, mode, initial_steps, rng_device):
+    tiny_config.training.device = rng_device
     tiny_config.model.mode = mode
     bridge = VEBridge(**asdict(tiny_config.bridge))
     torch.manual_seed(7)
@@ -39,7 +40,7 @@ def test_training_resume_matches_uninterrupted(tiny_config, loaders, tmp_path, m
     assert resumed.step == initial_steps + 1
     resumed.ema.copy_to(model2)
     batch = next(iter(loaders[1]))
-    result = SDESampler(bridge, num_steps=4).sample(model2, batch["xT"])
+    result = SDESampler(bridge, num_steps=4).sample(model2, batch["xT"].to(rng_device))
     assert torch.isfinite(result.reconstruction).all()
     assert result.reconstruction.shape == batch["xT"].shape
 
