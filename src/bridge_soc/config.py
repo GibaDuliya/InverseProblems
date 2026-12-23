@@ -70,12 +70,15 @@ class SOCTrainingConfig:
     log_interval: int = 1
     validation_interval: int = 100
     checkpoint_interval: Optional[int] = None
+    adjoint_solver: str = "euler"
 
     def __post_init__(self):
         _positive_real(self.beta, "training.beta")
         _positive_real(self.lr, "training.lr")
         if self.device not in ("cpu", "cuda"):
             raise ValueError("training.device must be cpu or cuda")
+        if self.adjoint_solver not in ("euler", "heun"):
+            raise ValueError("training.adjoint_solver must be euler or heun")
         if self.max_steps is not None:
             _positive_int(self.max_steps, "training.max_steps")
         if self.checkpoint_interval is not None:

@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from bridge_restore.bridge import VEBridge
@@ -45,20 +46,69 @@ def test_legacy_and_soc_stochastic_steps():
     assert model.training
 
 
-def test_active_adjoint_matches_single_images():
+@pytest.mark.parametrize("solver", ["euler", "heun"])
+def test_active_adjoint_matches_single_images(solver):
     bridge = VEBridge(sigma_min=.07)
     soc = SOCSampler(bridge, num_steps=3)
     model = Denoiser().eval()
     xT = torch.randn(5, 3, 4, 4)
     a_N = torch.randn_like(xT)
     for indices in (torch.tensor([3, 0, 2, 0, 3]), torch.full((5,), 3)):
-        rollout = soc.rollout(model, xT, indices, torch.Generator().manual_seed(5))
-        actual = _propagate_adjoint(model, bridge, xT, rollout, a_N)
+        rollout = soc.rollout(model, xT, indices, torch.Generator().manual_seed(5),
+                              save_left_states=solver == "heun")
+        actual = _propagate_adjoint(model, bridge, xT, rollout, a_N, solver)
         expected = []
         for k, adjoint in zip(indices.tolist(), a_N):
             for i in range(soc.num_steps - 1, k - 1, -1):
                 t = rollout.grid[i + 1]
                 dt = t - rollout.grid[i]
-                adjoint = adjoint * (1 + dt * 2 * .6 / t)
+                k1 = 2 * .6 / t * adjoint
+                if solver == "heun":
+                    k2 = 2 * .6 / rollout.grid[i] * (adjoint + dt * k1)
+                    adjoint = adjoint + .5 * dt * (k1 + k2)
+                else:
+                    adjoint = adjoint + dt * k1
             expected.append(adjoint)
         torch.testing.assert_close(actual, torch.stack(expected))
+
+
+def test_heun_rollout_stores_matching_left_states():
+    bridge = VEBridge(sigma_min=.07)
+    soc = SOCSampler(bridge, num_steps=3)
+    model = Denoiser()
+    xT = torch.randn(5, 3, 4, 4)
+    indices = torch.tensor([3, 0, 2, 0, 1])
+    generator = torch.Generator().manual_seed(5)
+    euler = soc.rollout(model, xT, indices, generator)
+    rng = generator.get_state()
+    generator.manual_seed(5)
+    heun = soc.rollout(model, xT, indices, generator, save_left_states=True)
+    assert euler.left_states is None
+    torch.testing.assert_close(heun.terminal, euler.terminal, atol=0, rtol=0)
+    torch.testing.assert_close(generator.get_state(), rng, atol=0, rtol=0)
+    for i, count in enumerate(heun.active_counts):
+        order = heun.order[:count]
+        selected = indices[order] == i
+        torch.testing.assert_close(heun.left_states[i][selected], heun.selected[order[selected]])
+        if i > 0:
+            previous_count = heun.active_counts[i - 1]
+            torch.testing.assert_close(heun.left_states[i][:previous_count], heun.right_states[i - 1])
+
+
+@pytest.mark.parametrize("solver,minimum_ratio", [("euler", 1.8), ("heun", 3.5)])
+def test_adjoint_convergence(solver, minimum_ratio):
+    bridge = VEBridge(sigma_min=.5)
+    model = Denoiser().eval()
+    xT = torch.ones(1, 1, 1, 1, dtype=torch.float64)
+    terminal = torch.ones_like(xT)
+    errors = []
+    # For this teacher, da/dt = -1.2 a/t on the positive-time interval.
+    for steps in (32, 64):
+        sampler = SOCSampler(bridge, num_steps=steps)
+        rollout = sampler.rollout(model, xT, torch.tensor([0]),
+                                  torch.Generator().manual_seed(5),
+                                  save_left_states=solver == "heun")
+        actual = _propagate_adjoint(model, bridge, xT, rollout, terminal, solver)
+        expected = (rollout.grid[-2].double() / rollout.grid[0].double()).pow(1.2)
+        errors.append(abs(actual.item() - expected.item()))
+    assert errors[0] / errors[1] > minimum_ratio

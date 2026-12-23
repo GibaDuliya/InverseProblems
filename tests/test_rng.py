@@ -136,11 +136,12 @@ def make_soc_trainer(tiny_config, loaders, tmp_path, rng_device):
     provenance = {"split_checksum": "split", "teacher": {}, "bridge": asdict(tiny_config.bridge),
                   "corruption": {}}
     sampler = SOCSampler(bridge, num_steps=2)
-    def make(name, interval=1, size=2):
+    def make(name, interval=1, size=2, solver="euler"):
         output = tmp_path / name
         output.mkdir(exist_ok=True)
         cfg = replace(config, output_dir=str(output),
-                      training=replace(config.training, validation_interval=interval, max_steps=4),
+                      training=replace(config.training, validation_interval=interval, max_steps=4,
+                                       adjoint_solver=solver),
                       evaluation={**config.evaluation, "subset_size": size})
         seed_everything(cfg.seed)
         return SOCTrainer(teacher, deepcopy(teacher).requires_grad_(True), sampler, reward, data, cfg, provenance)
@@ -164,9 +165,10 @@ def test_soc_validation_preserves_rng_and_pairs_noise(make_soc_trainer):
     assert student_report.protocol["evaluation_seed"] == teacher_report.protocol["evaluation_seed"] == 17
 
 
-def test_soc_training_independent_of_validation(make_soc_trainer, rng_device):
+@pytest.mark.parametrize("solver", ["euler", "heun"])
+def test_soc_training_independent_of_validation(make_soc_trainer, rng_device, solver):
     def run(name, interval, size):
-        trainer = make_soc_trainer(name, interval, size)
+        trainer = make_soc_trainer(name, interval, size, solver=solver)
         get_state = torch.cuda.get_rng_state if rng_device == "cuda" else torch.get_rng_state
         before = get_state()
         trainer.fit(final_test=False)
@@ -234,11 +236,12 @@ def test_resume_after_final_test(tiny_config, loaders, tmp_path, mode, split, mo
     assert_same_training_state(full, resumed, "model", "ema", "scaler", "consecutive_overflows")
 
 
-def test_soc_resume_after_final_test(make_soc_trainer):
-    from bridge_restore.checkpoint import load_checkpoint
+@pytest.mark.parametrize("solver", ["euler", "heun"])
+def test_soc_resume_after_final_test(make_soc_trainer, solver):
+    from bridge_restore.checkpoint import load_checkpoint, save_checkpoint
 
     def run(name, steps, resume=False):
-        trainer = make_soc_trainer(name, interval=4)
+        trainer = make_soc_trainer(name, interval=4, solver=solver)
         trainer.config = replace(trainer.config, training=replace(
             trainer.config.training, max_steps=steps, grad_accum_steps=2))
         if resume:
@@ -250,6 +253,16 @@ def test_soc_resume_after_final_test(make_soc_trainer):
     full = run("full", 12)
     partial = run("split", 5)
     assert partial["step"] == partial["last_validation_step"] == 5
+    other_solver = "heun" if solver == "euler" else "euler"
+    trainer = make_soc_trainer("split", interval=4, solver=other_solver)
+    trainer.config = replace(trainer.config, training=replace(
+        trainer.config.training, max_steps=12, grad_accum_steps=2))
+    with pytest.raises(ValueError, match="training.adjoint_solver"):
+        trainer.resume(trainer.last_path)
+    if solver == "euler":
+        # Older checkpoints predate the solver option and used Euler.
+        partial["config"]["training"].pop("adjoint_solver")
+        save_checkpoint(trainer.last_path, partial)
     resumed = run("split", 12, resume=True)
     assert full["train_ids"] == resumed["train_ids"]
     assert_same_training_state(full, resumed, "student")

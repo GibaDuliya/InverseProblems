@@ -1,5 +1,6 @@
 """VE trajectories for SOC with a final deterministic Euler step."""
 from dataclasses import dataclass
+from typing import Optional
 
 import torch
 
@@ -14,6 +15,7 @@ class SOCRollout:
     order: torch.Tensor
     active_counts: list
     right_states: list
+    left_states: Optional[list] = None
 
 
 class SOCSampler:
@@ -34,7 +36,7 @@ class SOCSampler:
         return torch.cat((positive, positive.new_zeros(1)))
 
     @torch.no_grad()
-    def _generate(self, denoiser, observation, generator, indices=None):
+    def _generate(self, denoiser, observation, generator, indices=None, *, save_left_states=False):
         training = denoiser.training
         denoiser.eval()
         try:
@@ -47,6 +49,7 @@ class SOCSampler:
                 boundaries = [0, *counts]
                 selected = torch.empty_like(x)
                 right_states = []
+                left_states = [] if save_left_states else None
 
             for i, t in enumerate(grid[:-1]):
                 if indices is not None:
@@ -54,6 +57,8 @@ class SOCSampler:
                     selected[chosen] = x[chosen]
                     if i > 0:
                         right_states.append(x[order[:counts[i - 1]]])
+                    if left_states is not None and i < self.num_steps:
+                        left_states.append(x[order[:counts[i]]])
 
                 if i == self.num_steps:
                     drift = self.bridge.reverse_drift(denoiser, x, t.expand(len(x)), observation)
@@ -64,7 +69,7 @@ class SOCSampler:
             if not torch.isfinite(x).all():
                 raise FloatingPointError("Nonfinite SOC reconstruction")
             if indices is not None:
-                return SOCRollout(grid, x, selected, order, counts[:-1], right_states)
+                return SOCRollout(grid, x, selected, order, counts[:-1], right_states, left_states)
             return x
         finally:
             denoiser.train(training)
@@ -74,5 +79,6 @@ class SOCSampler:
         clip = self.clip_output if clip_output is None else clip_output
         return SamplingResult(terminal.clamp(-1, 1) if clip else terminal, self.num_intervals, terminal)
 
-    def rollout(self, denoiser, observation, indices, generator=None):
-        return self._generate(denoiser, observation, generator, indices)
+    def rollout(self, denoiser, observation, indices, generator=None, *, save_left_states=False):
+        return self._generate(denoiser, observation, generator, indices,
+                              save_left_states=save_left_states)

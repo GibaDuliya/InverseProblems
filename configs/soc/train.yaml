@@ -12,6 +12,7 @@ reward:
 training:
   device: cuda
   beta: 1.0
+  adjoint_solver: euler
   lr: 0.00001
   batch_size: 1
   grad_accum_steps: 1

@@ -53,6 +53,7 @@ class SOCTrainer:
                 self.teacher, self.student, self.sampler, self.reward,
                 to_device(batch, self.config.training.device),
                 beta=self.config.training.beta, reward_input=self.config.reward.input,
+                adjoint_solver=self.config.training.adjoint_solver,
             )
             if not torch.isfinite(result.loss):
                 raise FloatingPointError("Nonfinite AM loss")
@@ -157,6 +158,8 @@ class SOCTrainer:
         for key in ("beta", "lr", "batch_size", "device", "grad_accum_steps"):
             if original["training"].get(key, 1) != current["training"][key]:
                 raise ValueError(f"SOC resume mismatch for training.{key}")
+        if original["training"].get("adjoint_solver", "euler") != current["training"]["adjoint_solver"]:
+            raise ValueError("SOC resume mismatch for training.adjoint_solver")
         self.step = state["step"]
         self.data_position = tuple(state["data_position"])
         if self.step > self.config.training.max_steps:
